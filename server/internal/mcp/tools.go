@@ -783,24 +783,41 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 
 	// 22. inbox_update
 	type inboxUpdateIn struct {
-		Project   string `json:"project,omitempty" jsonschema:"Project ID or slug"`
-		MentionID string `json:"mention_id" jsonschema:"Mention ID to update"`
-		Status    string `json:"status" jsonschema:"acked or resolved (or unread)"`
-		Reply     string `json:"reply,omitempty" jsonschema:"Optional reply sent back to the sender role"`
+		Project          string   `json:"project,omitempty" jsonschema:"Project ID or slug"`
+		MentionID        string   `json:"mention_id,omitempty" jsonschema:"Single mention ID to update (when not using bulk fields)"`
+		MentionIDs       []string `json:"mention_ids,omitempty" jsonschema:"Bulk mention IDs to update together"`
+		AllUnreadForRole string   `json:"all_unread_for_role,omitempty" jsonschema:"Mark all unread mentions for this role slug/ID (e.g. 'human')"`
+		Status           string   `json:"status" jsonschema:"acked or resolved (or unread)"`
+		Reply            string   `json:"reply,omitempty" jsonschema:"Optional reply sent back to the sender role (single mention_id only)"`
 	}
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "inbox_update",
-		Description: "Acknowledge or resolve a mention in your inbox, optionally sending a reply mention back.",
+		Description: "Acknowledge/resolve a single mention (with optional reply) OR bulk-update mentions via mention_ids or all_unread_for_role (e.g. 'human').",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in inboxUpdateIn) (*mcp.CallToolResult, any, error) {
 		b, err := s.resolveBinding(ctx, req, state, in.Project, true)
 		if err != nil {
 			return nil, nil, err
 		}
-		m, err := s.svc.UpdateMentionStatus(ctx, b.ProjectID, in.MentionID, domain.MentionStatus(in.Status), in.Reply, b.RoleID, b.SessionID)
+		if in.MentionID != "" && len(in.MentionIDs) == 0 && in.AllUnreadForRole == "" {
+			m, err := s.svc.UpdateMentionStatus(ctx, b.ProjectID, in.MentionID, domain.MentionStatus(in.Status), in.Reply, b.RoleID, b.SessionID)
+			if err != nil {
+				return nil, nil, err
+			}
+			return s.respond(ctx, b, map[string]any{"mention": m})
+		}
+		updated, err := s.svc.BulkUpdateMentions(ctx, service.BulkUpdateMentionsInput{
+			ProjectID:      b.ProjectID,
+			MentionIDs:     in.MentionIDs,
+			TargetRole:     in.AllUnreadForRole,
+			AllUnread:      strings.TrimSpace(in.AllUnreadForRole) != "",
+			Status:         domain.MentionStatus(in.Status),
+			ActorRoleID:    b.RoleID,
+			ActorSessionID: b.SessionID,
+		})
 		if err != nil {
 			return nil, nil, err
 		}
-		return s.respond(ctx, b, map[string]any{"mention": m})
+		return s.respond(ctx, b, map[string]any{"updated": updated, "status": in.Status})
 	})
 
 	// 23. inbox_wait
@@ -810,10 +827,11 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		TimeoutSeconds  int    `json:"timeout_seconds,omitempty" jsonschema:"Long-poll wait duration in seconds (1-120, default 120 = 2 minutes)"`
 		WatchBlackboard *bool  `json:"watch_blackboard,omitempty" jsonschema:"Wake on new blackboard posts from other roles (default true)"`
 		WatchDAG        *bool  `json:"watch_dag,omitempty" jsonschema:"Wake on DAG node/status changes from other roles (default true)"`
+		WatchHumanInbox *bool  `json:"watch_human_inbox,omitempty" jsonschema:"Also wake on @human unread mentions without marking them read (auto-enabled for @chief when project autopilot=true)"`
 	}
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "inbox_wait",
-		Description: "Long-poll until an unread mention, blackboard post, or DAG update arrives for your role (default 120s / 2 minutes). If nothing arrives, stay silent to the user and call inbox_wait again while the session is open.",
+		Description: "Long-poll until an unread mention, blackboard post, or DAG update arrives for your role (default 120s). For @chief with project autopilot=true, also wakes on @human unread mentions.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in inboxWaitIn) (*mcp.CallToolResult, any, error) {
 		b, err := s.resolveBinding(ctx, req, state, in.Project, true)
 		if err != nil {
@@ -833,6 +851,7 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 			TimeoutSeconds:  in.TimeoutSeconds,
 			WatchBlackboard: watchBB,
 			WatchDAG:        watchDAG,
+			WatchHumanInbox: in.WatchHumanInbox,
 			ActorRoleID:     b.RoleID,
 			ActorSessionID:  b.SessionID,
 		})
@@ -843,11 +862,19 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 			"woke":            res.Woke,
 			"reason":          res.Reason,
 			"role_slug":       res.RoleSlug,
+			"autopilot":       res.Autopilot,
 			"trigger_event":   res.TriggerEvent,
 			"unread_mentions": res.UnreadMentions,
 		}
+		if len(res.HumanUnreadMentions) > 0 {
+			payload["human_unread_mentions"] = res.HumanUnreadMentions
+		}
 		if !res.Woke {
-			payload["next_action"] = "No new mentions or actionable updates. Stay silent (do not message the user) and immediately call inbox_wait(timeout_seconds=120) again to continue monitoring while the session is open."
+			if res.RoleSlug == "chief" && !res.Autopilot {
+				payload["next_action"] = "No new mentions or updates (autopilot=false). If running interactively with the user, return control to the prompt; if actively monitoring, call inbox_wait(timeout_seconds=120) again."
+			} else {
+				payload["next_action"] = "No new mentions or actionable updates. Stay silent (do not message the user) and immediately call inbox_wait(timeout_seconds=120) again to continue monitoring while the session is open."
+			}
 		}
 		return s.respond(ctx, b, payload)
 	})

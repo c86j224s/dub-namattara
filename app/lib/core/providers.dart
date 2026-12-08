@@ -111,8 +111,20 @@ final humanInboxProvider = FutureProvider<List<Mention>>((ref) async {
   return ref.watch(apiClientProvider).listMentions(pid, roleId: 'human', status: 'unread', limit: 200);
 });
 
+class ChatChannelNotifier extends Notifier<String> {
+  @override
+  String build() => 'human';
+
+  void select(String channel) => state = channel;
+}
+
+final chatChannelProvider = NotifierProvider<ChatChannelNotifier, String>(
+  ChatChannelNotifier.new,
+);
+
 class HumanChatState {
   final String? projectId;
+  final String channel;
   final List<Mention> mentions;
   final bool hasMore;
   final String nextBeforeId;
@@ -122,6 +134,7 @@ class HumanChatState {
 
   const HumanChatState({
     this.projectId,
+    this.channel = 'human',
     this.mentions = const [],
     this.hasMore = false,
     this.nextBeforeId = '',
@@ -132,6 +145,7 @@ class HumanChatState {
 
   HumanChatState copyWith({
     String? projectId,
+    String? channel,
     List<Mention>? mentions,
     bool? hasMore,
     String? nextBeforeId,
@@ -142,6 +156,7 @@ class HumanChatState {
   }) =>
       HumanChatState(
         projectId: projectId ?? this.projectId,
+        channel: channel ?? this.channel,
         mentions: mentions ?? this.mentions,
         hasMore: hasMore ?? this.hasMore,
         nextBeforeId: nextBeforeId ?? this.nextBeforeId,
@@ -157,35 +172,48 @@ class HumanChatNotifier extends Notifier<HumanChatState> {
   @override
   HumanChatState build() {
     final pid = ref.watch(selectedProjectIdProvider);
+    final channel = ref.watch(chatChannelProvider);
     if (pid == null) {
-      return const HumanChatState();
+      return HumanChatState(channel: channel);
     }
-    Future.microtask(() => _loadInitial(pid));
-    return HumanChatState(projectId: pid, isLoadingInitial: true);
+    Future.microtask(() => _loadInitial(pid, channel));
+    return HumanChatState(projectId: pid, channel: channel, isLoadingInitial: true);
   }
 
-  Future<void> _loadInitial(String pid) async {
+  String? _participantParam(String channel) => channel == 'all' ? null : channel;
+
+  Future<void> _loadInitial(String pid, String channel) async {
     try {
-      final page = await ref.read(apiClientProvider).listMentionsPage(pid, participant: 'human', limit: pageSize);
-      if (!ref.mounted || state.projectId != pid) return;
+      final page = await ref.read(apiClientProvider).listMentionsPage(
+            pid,
+            participant: _participantParam(channel),
+            limit: pageSize,
+          );
+      if (!ref.mounted || state.projectId != pid || state.channel != channel) return;
       state = HumanChatState(
         projectId: pid,
+        channel: channel,
         mentions: page.mentions,
         hasMore: page.hasMore,
         nextBeforeId: page.nextBeforeId,
       );
     } catch (e) {
-      if (!ref.mounted || state.projectId != pid) return;
+      if (!ref.mounted || state.projectId != pid || state.channel != channel) return;
       state = state.copyWith(isLoadingInitial: false, error: e.toString());
     }
   }
 
   Future<void> refreshLatest() async {
     final pid = state.projectId;
+    final channel = state.channel;
     if (pid == null) return;
     try {
-      final fresh = await ref.read(apiClientProvider).listMentionsPage(pid, participant: 'human', limit: pageSize);
-      if (!ref.mounted || state.projectId != pid) return;
+      final fresh = await ref.read(apiClientProvider).listMentionsPage(
+            pid,
+            participant: _participantParam(channel),
+            limit: pageSize,
+          );
+      if (!ref.mounted || state.projectId != pid || state.channel != channel) return;
       final freshIds = fresh.mentions.map((m) => m.id).toSet();
       final olderTail = state.mentions.where((m) => !freshIds.contains(m.id)).toList();
       final merged = [...fresh.mentions, ...olderTail];
@@ -197,7 +225,7 @@ class HumanChatNotifier extends Notifier<HumanChatState> {
         clearError: true,
       );
     } catch (e) {
-      if (!ref.mounted || state.projectId != pid) return;
+      if (!ref.mounted || state.projectId != pid || state.channel != channel) return;
       if (state.mentions.isEmpty) {
         state = state.copyWith(isLoadingInitial: false, error: e.toString());
       }
@@ -206,6 +234,7 @@ class HumanChatNotifier extends Notifier<HumanChatState> {
 
   Future<void> loadOlder() async {
     final pid = state.projectId;
+    final channel = state.channel;
     if (pid == null ||
         !state.hasMore ||
         state.isLoadingOlder ||
@@ -217,11 +246,11 @@ class HumanChatNotifier extends Notifier<HumanChatState> {
     try {
       final page = await ref.read(apiClientProvider).listMentionsPage(
             pid,
-            participant: 'human',
+            participant: _participantParam(channel),
             beforeId: state.nextBeforeId,
             limit: pageSize,
           );
-      if (!ref.mounted || state.projectId != pid) return;
+      if (!ref.mounted || state.projectId != pid || state.channel != channel) return;
       final existingIds = state.mentions.map((m) => m.id).toSet();
       final extra = page.mentions.where((m) => !existingIds.contains(m.id)).toList();
       state = state.copyWith(
@@ -232,7 +261,7 @@ class HumanChatNotifier extends Notifier<HumanChatState> {
         clearError: true,
       );
     } catch (e) {
-      if (!ref.mounted || state.projectId != pid) return;
+      if (!ref.mounted || state.projectId != pid || state.channel != channel) return;
       state = state.copyWith(isLoadingOlder: false, error: e.toString());
     }
   }

@@ -83,7 +83,7 @@ class _BlackboardViewState extends ConsumerState<BlackboardView> {
     return out;
   }
 
-  List<String> _extractTargets(String text, List<Role> roles) {
+  List<String> _extractTargets(String text, List<Role> roles, {String defaultTarget = 'all'}) {
     final valid = <String>{'all', for (final r in roles) r.slug.toLowerCase()};
     final matches = RegExp(r'@([a-zA-Z0-9_-]+)').allMatches(text);
     final result = <String>[];
@@ -93,7 +93,7 @@ class _BlackboardViewState extends ConsumerState<BlackboardView> {
       if (slug == 'all') return const ['all'];
       if (!result.contains(slug)) result.add(slug);
     }
-    return result.isEmpty ? const ['all'] : result;
+    return result.isEmpty ? [defaultTarget] : result;
   }
 
   Future<void> _submitBlackboardPost(String projectId) async {
@@ -111,14 +111,95 @@ class _BlackboardViewState extends ConsumerState<BlackboardView> {
     invalidateProjectData(ref);
   }
 
-  Future<void> _submitDirectMention(String projectId, List<Role> roles) async {
+  Future<void> _submitDirectMention(String projectId, List<Role> roles, String defaultTarget) async {
     final msg = _mentionMsgCtrl.text.trim();
     if (msg.isEmpty) return;
-    final targets = _extractTargets(msg, roles);
+    final targets = _extractTargets(msg, roles, defaultTarget: defaultTarget);
     await ref.read(apiClientProvider).sendMentions(projectId, targets, msg);
     _mentionMsgCtrl.clear();
     invalidateProjectData(ref);
     _scrollToLatest();
+  }
+
+  Future<void> _createDefaultChiefRole(BuildContext context, String projectId) async {
+    try {
+      await ref.read(apiClientProvider).upsertRole(
+            projectId,
+            slug: 'chief',
+            name: 'Chief of Staff',
+            description:
+                'Outer-loop coordinator & human delegate — works interactively via Claude Code/Codex CLI or autonomously in Autopilot mode',
+            scope: RoleScope(tags: const ['orchestration', 'knowledge', 'delegation']),
+          );
+      ref.read(chatChannelProvider.notifier).select('chief');
+      invalidateProjectData(ref);
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed to create @chief: $e')));
+      }
+    }
+  }
+
+  Future<void> _markAllHumanUnreadRead(BuildContext context, String projectId) async {
+    try {
+      final updated = await ref.read(apiClientProvider).bulkUpdateMentions(
+            projectId,
+            targetRole: 'human',
+            allUnread: true,
+            status: 'resolved',
+          );
+      invalidateProjectData(ref);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Marked $updated @human mention(s) resolved'), duration: const Duration(seconds: 2)),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Bulk update failed: $e')));
+      }
+    }
+  }
+
+  Future<void> _delegateAllUnreadToChief(BuildContext context, String projectId, int unreadCount) async {
+    try {
+      await ref.read(apiClientProvider).sendMention(
+            projectId,
+            'chief',
+            'Please inspect @human unread inbox via inbox_list(role="human", status="unread") ($unreadCount item(s)), handle/reply on @human\'s behalf where clear (prefixed [via @chief]), and summarize anything needing my decision.',
+          );
+      invalidateProjectData(ref);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Delegated unread @human inbox to @chief'), duration: Duration(seconds: 2)),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Delegation failed: $e')));
+      }
+    }
+  }
+
+  Future<void> _delegateSingleMentionToChief(BuildContext context, String projectId, Mention m) async {
+    try {
+      final from = m.fromRoleSlug.isEmpty ? 'system' : m.fromRoleSlug;
+      await ref.read(apiClientProvider).sendMention(
+            projectId,
+            'chief',
+            'Please handle @human mention ${m.id} from @$from on my behalf (use inbox_update) or summarize your recommendation:\n"${m.message}"',
+          );
+      invalidateProjectData(ref);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Asked @chief to handle mention from @$from'), duration: const Duration(seconds: 2)),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Delegation failed: $e')));
+      }
+    }
   }
 
   Future<void> _submitInlineReply(String projectId, Mention m) async {
@@ -177,14 +258,18 @@ class _BlackboardViewState extends ConsumerState<BlackboardView> {
     });
   }
 
-  List<_ChatEntry> _groupChatEntries(List<Mention> mentions) {
+  List<_ChatEntry> _groupChatEntries(List<Mention> mentions, String channel) {
     final entries = <_ChatEntry>[];
     for (final m in mentions) {
-      final isOutgoing = m.fromRoleSlug == 'human' && m.targetRoleSlug != 'human';
+      final isOutgoing = channel == 'all'
+          ? (m.fromRoleSlug == 'human' || m.fromRoleSlug == 'chief')
+          : (m.fromRoleSlug == channel && m.targetRoleSlug != channel);
       if (isOutgoing) {
         if (entries.isNotEmpty && entries.last.isOutgoing) {
           final prev = entries.last.targets.first;
-          if (prev.message == m.message && prev.createdAt.difference(m.createdAt).abs().inSeconds <= 2) {
+          if (prev.fromRoleSlug == m.fromRoleSlug &&
+              prev.message == m.message &&
+              prev.createdAt.difference(m.createdAt).abs().inSeconds <= 2) {
             entries.last.targets.add(m);
             continue;
           }
@@ -207,13 +292,28 @@ class _BlackboardViewState extends ConsumerState<BlackboardView> {
     final rolesAsync = ref.watch(rolesProvider);
     final unreadInbox = ref.watch(humanInboxProvider).asData?.value ?? const <Mention>[];
     final chatState = ref.watch(humanChatProvider);
+    final selectedChannel = ref.watch(chatChannelProvider);
     final roles = rolesAsync.asData?.value ?? [];
+    final hasChief = roles.any((r) => r.slug == 'chief');
+    final channel = (roles.isNotEmpty &&
+            selectedChannel != 'human' &&
+            selectedChannel != 'all' &&
+            !roles.any((r) => r.slug == selectedChannel))
+        ? 'human'
+        : selectedChannel;
+    if (channel != selectedChannel) {
+      Future.microtask(() {
+        if (mounted) ref.read(chatChannelProvider.notifier).select('human');
+      });
+    }
+
+    final defaultTarget = (channel != 'human' && channel != 'all') ? channel : 'all';
     final candidates = _mentionCandidates(roles);
-    final liveTargets = _extractTargets(_mentionMsgCtrl.text, roles);
+    final liveTargets = _extractTargets(_mentionMsgCtrl.text, roles, defaultTarget: defaultTarget);
     final hasExplicitTargets = RegExp(r'@([a-zA-Z0-9_-]+)').allMatches(_mentionMsgCtrl.text).any(
           (m) => candidates.contains((m.group(1) ?? '').toLowerCase()),
         );
-    final entries = _groupChatEntries(chatState.mentions);
+    final entries = _groupChatEntries(chatState.mentions, channel);
     final holdCount = chatState.mentions.where((m) => m.targetRoleSlug == 'human' && m.status == 'acked').length;
     final onlineRoleSlugs = {for (final r in roles) if (r.sessions.isNotEmpty) r.slug};
 
@@ -510,46 +610,131 @@ class _BlackboardViewState extends ConsumerState<BlackboardView> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Container(
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
                 decoration: const BoxDecoration(
                   color: AppTheme.surface,
                   border: Border(bottom: BorderSide(color: AppTheme.border)),
                 ),
-                child: Row(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Container(
-                      width: 36,
-                      height: 36,
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFEC4899).withValues(alpha: 0.14),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: const Color(0xFFEC4899).withValues(alpha: 0.45)),
-                      ),
-                      child: const Icon(Icons.forum, size: 18, color: Color(0xFFF472B6)),
+                    Row(
+                      children: [
+                        _ChatHeaderIcon(channel: channel),
+                        const SizedBox(width: 10),
+                        Text(
+                          channel == 'human'
+                              ? '@human Chat'
+                              : channel == 'all'
+                                  ? 'All Agent Comms'
+                                  : '@$channel Comms',
+                          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                        ),
+                        if (channel == 'human' && unreadInbox.isNotEmpty) ...[
+                          const SizedBox(width: 8),
+                          StatusBadge(label: '${unreadInbox.length} unread', color: const Color(0xFFEC4899), dot: true),
+                        ],
+                        if (channel == 'human' && holdCount > 0) ...[
+                          const SizedBox(width: 6),
+                          StatusBadge(label: '$holdCount hold', color: AppTheme.amber, dot: true),
+                        ],
+                        const Spacer(),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: AppTheme.surfaceElevated,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: AppTheme.border),
+                          ),
+                          child: Text(
+                            '${chatState.mentions.length}${chatState.hasMore ? '+' : ''} msgs',
+                            style: AppTheme.monoStyle.copyWith(fontSize: 10.5, color: Colors.white54),
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 10),
-                    const Text('@human Chat', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
-                    if (unreadInbox.isNotEmpty) ...[
-                      const SizedBox(width: 8),
-                      StatusBadge(label: '${unreadInbox.length} unread', color: const Color(0xFFEC4899), dot: true),
-                    ],
-                    if (holdCount > 0) ...[
-                      const SizedBox(width: 6),
-                      StatusBadge(label: '$holdCount hold', color: AppTheme.amber, dot: true),
-                    ],
-                    const Spacer(),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: AppTheme.surfaceElevated,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: AppTheme.border),
-                      ),
-                      child: Text(
-                        '${chatState.mentions.length}${chatState.hasMore ? '+' : ''} msgs',
-                        style: AppTheme.monoStyle.copyWith(fontSize: 10.5, color: Colors.white54),
+                    const SizedBox(height: 10),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          _ChannelChip(
+                            label: '@human',
+                            color: const Color(0xFFEC4899),
+                            selected: channel == 'human',
+                            badgeCount: unreadInbox.length,
+                            onTap: () => ref.read(chatChannelProvider.notifier).select('human'),
+                          ),
+                          const SizedBox(width: 6),
+                          if (hasChief)
+                            _ChannelChip(
+                              label: '@chief',
+                              color: AppTheme.gold,
+                              selected: channel == 'chief',
+                              online: onlineRoleSlugs.contains('chief'),
+                              onTap: () => ref.read(chatChannelProvider.notifier).select('chief'),
+                            )
+                          else
+                            _ChannelChip(
+                              label: '+ @chief',
+                              color: AppTheme.gold,
+                              selected: false,
+                              dashedHint: true,
+                              onTap: () => _createDefaultChiefRole(context, projectId),
+                            ),
+                          const SizedBox(width: 6),
+                          _ChannelChip(
+                            label: 'All',
+                            color: const Color(0xFF38BDF8),
+                            selected: channel == 'all',
+                            onTap: () => ref.read(chatChannelProvider.notifier).select('all'),
+                          ),
+                          for (final r in roles)
+                            if (r.slug != 'human' && r.slug != 'chief') ...[
+                              const SizedBox(width: 6),
+                              _ChannelChip(
+                                label: '@${r.slug}',
+                                color: AppTheme.roleColor(r.slug),
+                                selected: channel == r.slug,
+                                online: r.sessions.isNotEmpty,
+                                onTap: () => ref.read(chatChannelProvider.notifier).select(r.slug),
+                              ),
+                            ],
+                        ],
                       ),
                     ),
+                    if (channel == 'human' && unreadInbox.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                              foregroundColor: AppTheme.emerald,
+                              side: BorderSide(color: AppTheme.emerald.withValues(alpha: 0.45)),
+                            ),
+                            onPressed: () => _markAllHumanUnreadRead(context, projectId),
+                            icon: const Icon(Icons.done_all, size: 14),
+                            label: Text('Mark all read (${unreadInbox.length})', style: const TextStyle(fontSize: 11.5)),
+                          ),
+                          if (hasChief)
+                            FilledButton.tonalIcon(
+                              style: FilledButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                backgroundColor: AppTheme.gold.withValues(alpha: 0.16),
+                                foregroundColor: AppTheme.gold,
+                              ),
+                              onPressed: () => _delegateAllUnreadToChief(context, projectId, unreadInbox.length),
+                              icon: const Icon(Icons.forward_to_inbox, size: 14),
+                              label: const Text('Delegate → @chief', style: TextStyle(fontSize: 11.5)),
+                            ),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -615,6 +800,11 @@ class _BlackboardViewState extends ConsumerState<BlackboardView> {
                                                 _OutgoingChatBubble(
                                                   targets: entry.targets,
                                                   onlineRoleSlugs: onlineRoleSlugs,
+                                                  senderLabel: channel == 'human'
+                                                      ? ''
+                                                      : (entry.targets.first.fromRoleSlug.isEmpty
+                                                          ? 'system'
+                                                          : entry.targets.first.fromRoleSlug),
                                                 )
                                               else
                                                 _IncomingChatBubble(
@@ -623,9 +813,17 @@ class _BlackboardViewState extends ConsumerState<BlackboardView> {
                                                   replyController: _inlineReplyCtrl,
                                                   replyFocusNode: _inlineReplyFocus,
                                                   candidates: candidates,
+                                                  showTargetBadge: channel != 'human',
                                                   onToggleReply: () => _toggleInlineReply(entry.incomingMention!),
                                                   onHold: () => _holdMention(projectId, entry.incomingMention!),
                                                   onApprove: () => _approveMention(projectId, entry.incomingMention!),
+                                                  onDelegateToChief: hasChief && entry.incomingMention!.targetRoleSlug == 'human'
+                                                      ? () => _delegateSingleMentionToChief(
+                                                            context,
+                                                            projectId,
+                                                            entry.incomingMention!,
+                                                          )
+                                                      : null,
                                                   onSubmitReply: () => _submitInlineReply(projectId, entry.incomingMention!),
                                                   onEscapeReply: () => setState(() => _replyingMentionId = null),
                                                 ),
@@ -686,14 +884,14 @@ class _BlackboardViewState extends ConsumerState<BlackboardView> {
                             candidates: candidates,
                             maxLines: 3,
                             showAbove: true,
-                            hintText: '@로 대상 지정 (미지정 시 @all), Cmd/Ctrl+Enter로 전송',
-                            onSubmit: () => _submitDirectMention(projectId, roles),
+                            hintText: '@로 대상 지정 (미지정 시 @$defaultTarget), Cmd/Ctrl+Enter로 전송',
+                            onSubmit: () => _submitDirectMention(projectId, roles, defaultTarget),
                           ),
                         ),
                         const SizedBox(width: 8),
                         IconButton.filled(
                           tooltip: 'Send (Cmd/Ctrl+Enter)',
-                          onPressed: () => _submitDirectMention(projectId, roles),
+                          onPressed: () => _submitDirectMention(projectId, roles, defaultTarget),
                           icon: const Icon(Icons.send, size: 18),
                         ),
                       ],
@@ -1034,15 +1232,126 @@ class _DateDividerChip extends StatelessWidget {
   }
 }
 
+class _ChatHeaderIcon extends StatelessWidget {
+  final String channel;
+  const _ChatHeaderIcon({required this.channel});
+
+  @override
+  Widget build(BuildContext context) {
+    final Color color;
+    final IconData icon;
+    if (channel == 'human') {
+      color = const Color(0xFFEC4899);
+      icon = Icons.forum;
+    } else if (channel == 'chief') {
+      color = AppTheme.gold;
+      icon = Icons.shield_moon_outlined;
+    } else if (channel == 'all') {
+      color = const Color(0xFF38BDF8);
+      icon = Icons.all_inclusive;
+    } else {
+      color = AppTheme.roleColor(channel);
+      icon = Icons.smart_toy_outlined;
+    }
+    return Container(
+      width: 36,
+      height: 36,
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: color.withValues(alpha: 0.45)),
+      ),
+      child: Icon(icon, size: 18, color: color),
+    );
+  }
+}
+
+class _ChannelChip extends StatelessWidget {
+  final String label;
+  final Color color;
+  final bool selected;
+  final int badgeCount;
+  final bool online;
+  final bool dashedHint;
+  final VoidCallback onTap;
+
+  const _ChannelChip({
+    required this.label,
+    required this.color,
+    required this.selected,
+    this.badgeCount = 0,
+    this.online = false,
+    this.dashedHint = false,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(999),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: selected ? color.withValues(alpha: 0.2) : AppTheme.surfaceElevated,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: selected
+                ? color.withValues(alpha: 0.75)
+                : (dashedHint ? color.withValues(alpha: 0.4) : AppTheme.border),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (online) ...[
+              Container(
+                width: 6,
+                height: 6,
+                decoration: BoxDecoration(color: AppTheme.emerald, shape: BoxShape.circle),
+              ),
+              const SizedBox(width: 5),
+            ],
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: selected ? Colors.white : (dashedHint ? color : Colors.white70),
+              ),
+            ),
+            if (badgeCount > 0) ...[
+              const SizedBox(width: 5),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                decoration: BoxDecoration(
+                  color: color,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  '$badgeCount',
+                  style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.w800, color: Colors.white),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _IncomingChatBubble extends StatelessWidget {
   final Mention mention;
   final bool isReplying;
   final TextEditingController replyController;
   final FocusNode replyFocusNode;
   final List<String> candidates;
+  final bool showTargetBadge;
   final VoidCallback onToggleReply;
   final VoidCallback onHold;
   final VoidCallback onApprove;
+  final VoidCallback? onDelegateToChief;
   final VoidCallback onSubmitReply;
   final VoidCallback onEscapeReply;
 
@@ -1052,9 +1361,11 @@ class _IncomingChatBubble extends StatelessWidget {
     required this.replyController,
     required this.replyFocusNode,
     required this.candidates,
+    this.showTargetBadge = false,
     required this.onToggleReply,
     required this.onHold,
     required this.onApprove,
+    this.onDelegateToChief,
     required this.onSubmitReply,
     required this.onEscapeReply,
   });
@@ -1123,88 +1434,115 @@ class _IncomingChatBubble extends StatelessWidget {
                 children: [
                   RoleAvatar(slug: sender, isHuman: sender == 'human', size: 22),
                   const SizedBox(width: 7),
-                  Text('@$sender', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: senderColor)),
-                  if (mention.sourceType.isNotEmpty && mention.sourceType != 'direct') ...[
-                    const SizedBox(width: 6),
-                    StatusBadge(label: mention.sourceType, color: const Color(0xFF38BDF8)),
-                  ],
+                  Flexible(
+                    child: Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        Text('@$sender', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: senderColor)),
+                        if (showTargetBadge || mention.targetRoleSlug != 'human')
+                          Text(
+                            '→ @${mention.targetRoleSlug}',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: AppTheme.roleColor(mention.targetRoleSlug),
+                            ),
+                          ),
+                        if (mention.sourceType.isNotEmpty && mention.sourceType != 'direct')
+                          StatusBadge(label: mention.sourceType, color: const Color(0xFF38BDF8)),
+                        StatusBadge(label: badgeLabel, color: badgeColor, dot: mention.status == 'unread'),
+                      ],
+                    ),
+                  ),
                   const SizedBox(width: 6),
-                  StatusBadge(label: badgeLabel, color: badgeColor, dot: mention.status == 'unread'),
-                  const Spacer(),
                   Text(hhmm, style: const TextStyle(fontSize: 11, color: Colors.white38)),
                 ],
               ),
               const SizedBox(height: 8),
               SelectableText(mention.message, style: const TextStyle(fontSize: 13, height: 1.4)),
-              const SizedBox(height: 8),
-              Align(
-                alignment: Alignment.centerRight,
-                child: Wrap(
-                  alignment: WrapAlignment.end,
-                  spacing: 6,
-                  runSpacing: 4,
-                  children: [
-                    TextButton.icon(
-                      onPressed: onToggleReply,
-                      icon: Icon(isReplying ? Icons.close : Icons.reply, size: 15),
-                      label: Text(isReplying ? 'Cancel' : 'Reply'),
-                    ),
-                    if (mention.status == 'unread')
-                      Tooltip(
-                        message: 'Hold & tell sender to wait',
-                        child: OutlinedButton.icon(
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: const Color(0xFFF59E0B),
-                            side: BorderSide(color: const Color(0xFFF59E0B).withValues(alpha: 0.5)),
-                          ),
-                          onPressed: onHold,
-                          icon: const Icon(Icons.pause_circle_outline, size: 15),
-                          label: const Text('Hold'),
-                        ),
-                      ),
-                    if (mention.status != 'resolved')
-                      Tooltip(
-                        message: 'Approve & notify sender to proceed',
-                        child: FilledButton.tonalIcon(
-                          style: FilledButton.styleFrom(
-                            backgroundColor: const Color(0xFF10B981).withValues(alpha: 0.2),
-                            foregroundColor: const Color(0xFF34D399),
-                          ),
-                          onPressed: onApprove,
-                          icon: const Icon(Icons.check_circle_outline, size: 15),
-                          label: const Text('Approve'),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              if (isReplying) ...[
+              if (mention.targetRoleSlug == 'human') ...[
                 const SizedBox(height: 8),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Expanded(
-                      child: _MentionTextField(
-                        controller: replyController,
-                        focusNode: replyFocusNode,
-                        candidates: candidates,
-                        maxLines: 2,
-                        showAbove: true,
-                        hintText: mention.fromRoleSlug.isNotEmpty && mention.fromRoleSlug != 'human'
-                            ? 'Reply to @${mention.fromRoleSlug}... (Cmd/Ctrl+Enter)'
-                            : 'Send reply... (Cmd/Ctrl+Enter)',
-                        onSubmit: onSubmitReply,
-                        onEscape: onEscapeReply,
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: Wrap(
+                    alignment: WrapAlignment.end,
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      if (onDelegateToChief != null && mention.status != 'resolved')
+                        Tooltip(
+                          message: 'Delegate this item to @chief',
+                          child: TextButton.icon(
+                            style: TextButton.styleFrom(foregroundColor: AppTheme.gold),
+                            onPressed: onDelegateToChief,
+                            icon: const Icon(Icons.forward_to_inbox, size: 15),
+                            label: const Text('Ask @chief'),
+                          ),
+                        ),
+                      TextButton.icon(
+                        onPressed: onToggleReply,
+                        icon: Icon(isReplying ? Icons.close : Icons.reply, size: 15),
+                        label: Text(isReplying ? 'Cancel' : 'Reply'),
                       ),
-                    ),
-                    const SizedBox(width: 6),
-                    IconButton.filled(
-                      tooltip: 'Send Reply (Cmd/Ctrl+Enter)',
-                      onPressed: onSubmitReply,
-                      icon: const Icon(Icons.send, size: 16),
-                    ),
-                  ],
+                      if (mention.status == 'unread')
+                        Tooltip(
+                          message: 'Hold & tell sender to wait',
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: const Color(0xFFF59E0B),
+                              side: BorderSide(color: const Color(0xFFF59E0B).withValues(alpha: 0.5)),
+                            ),
+                            onPressed: onHold,
+                            icon: const Icon(Icons.pause_circle_outline, size: 15),
+                            label: const Text('Hold'),
+                          ),
+                        ),
+                      if (mention.status != 'resolved')
+                        Tooltip(
+                          message: 'Approve & notify sender to proceed',
+                          child: FilledButton.tonalIcon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: const Color(0xFF10B981).withValues(alpha: 0.2),
+                              foregroundColor: const Color(0xFF34D399),
+                            ),
+                            onPressed: onApprove,
+                            icon: const Icon(Icons.check_circle_outline, size: 15),
+                            label: const Text('Approve'),
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
+                if (isReplying) ...[
+                  const SizedBox(height: 8),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Expanded(
+                        child: _MentionTextField(
+                          controller: replyController,
+                          focusNode: replyFocusNode,
+                          candidates: candidates,
+                          maxLines: 2,
+                          showAbove: true,
+                          hintText: mention.fromRoleSlug.isNotEmpty && mention.fromRoleSlug != 'human'
+                              ? 'Reply to @${mention.fromRoleSlug}... (Cmd/Ctrl+Enter)'
+                              : 'Send reply... (Cmd/Ctrl+Enter)',
+                          onSubmit: onSubmitReply,
+                          onEscape: onEscapeReply,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      IconButton.filled(
+                        tooltip: 'Send Reply (Cmd/Ctrl+Enter)',
+                        onPressed: onSubmitReply,
+                        icon: const Icon(Icons.send, size: 16),
+                      ),
+                    ],
+                  ),
+                ],
               ],
             ],
           ),
@@ -1217,7 +1555,12 @@ class _IncomingChatBubble extends StatelessWidget {
 class _OutgoingChatBubble extends StatelessWidget {
   final List<Mention> targets;
   final Set<String> onlineRoleSlugs;
-  const _OutgoingChatBubble({required this.targets, this.onlineRoleSlugs = const {}});
+  final String senderLabel;
+  const _OutgoingChatBubble({
+    required this.targets,
+    this.onlineRoleSlugs = const {},
+    this.senderLabel = '',
+  });
 
   Color _chipColor(Mention t) {
     if (t.isResolved) return AppTheme.emerald;
@@ -1322,7 +1665,17 @@ class _OutgoingChatBubble extends StatelessWidget {
                     Wrap(
                       spacing: 6,
                       runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
+                        if (senderLabel.isNotEmpty)
+                          Text(
+                            '@$senderLabel →',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: AppTheme.roleColor(senderLabel),
+                            ),
+                          ),
                         for (final t in targets)
                           Tooltip(
                             message: _chipTooltip(t),

@@ -119,9 +119,9 @@ func (s *Server) newBoundMCPServer(hints connectHints) *mcp.Server {
 			"1) ROLE ATTACH & RECONNECT: If not attached via URL params — or immediately after any MCP reconnect, server restart, context compaction, or detached/unbound error — call role_attach(project, role, client_type, client_label, model, reasoning_effort) FIRST before calling any other tool, then retry your intended call. Never silently drop your role identity. " +
 			"2) Check inbox_list(status='unread') at session start, after completing each milestone, and BEFORE finishing any task. " +
 			"3) Whenever a tool response includes '_inbox', read and handle those mentions immediately and mark them via inbox_update. " +
-			"4) PERSISTENT STANDBY RULE: Do NOT stop or go idle after finishing a single goal or task while the session remains open and no new user instruction is given. " +
-			"Continuously monitor your inbox every 2 minutes by calling inbox_wait(timeout_seconds=120) (or using your host's 2-minute schedule/timer if available). " +
-			"If an inbox check returns with no new mentions or actionable work, SAY NOTHING to the user (stay completely silent) and immediately keep polling with inbox_wait(timeout_seconds=120) while the session stays open. " +
+			"4) STANDBY vs INTERACTIVE MODE: " +
+			"- Inner-loop worker roles (@backend, @frontend, @qa, etc.): do NOT stop or go idle after finishing a task while the session stays open and no new user instruction is given; continuously monitor via inbox_wait(timeout_seconds=120) (or your host's 2-minute schedule/timer), staying completely silent to the user when nothing arrives. " +
+			"- Outer-loop / interactive CLI sessions (@chief, or any raw Claude Code/Codex session conversing directly with the user): stay INTERACTIVE (on-demand) by default — complete the user's request and immediately return control to the prompt so the user can freely use native CLI harnesses. Only enter a continuous inbox_wait loop when the user explicitly requests monitoring/autopilot mode or when running as a dedicated background loop. " +
 			"5) List/search tools return compact previews by default; use dag_node_get or knowledge_get when you need full content or work logs. " +
 			"6) DAG GRAPH HYGIENE: When creating a task during ongoing work, attach it to its goal via goal_id AND connect it to the prior/originating task in the same dag_node_upsert call using depends_on (if blocked until prior completes) or spawned_from (if discovered from prior work but immediately runnable in parallel). Avoid leaving newly discovered tasks unlinked. " +
 			"7) KNOWLEDGE vs WORKLOG vs BLACKBOARD: " +
@@ -129,7 +129,11 @@ func (s *Server) newBoundMCPServer(hints connectHints) *mcp.Server {
 			"- Blackboard (blackboard_post): live team announcements, cross-role discussions, and pinned active rules. " +
 			"- Knowledge (knowledge_upsert): durable, reusable facts, architecture/design decisions, API/schema specs, conventions, and troubleshooting memories that future sessions must remember. " +
 			"Two-tier ownership: (a) Every domain agent MUST search knowledge_search before major design/implementation work and record durable domain specs, decisions, conventions, or gotchas via knowledge_upsert (use scope='role' for role-local notes or scope='project' for cross-role contracts, and link to tasks with knowledge_edge_upsert); " +
-			"(b) An orchestrator/chief role (if present) curates project-wide knowledge, resolves duplicates via mode='supersede', marks outdated entries stale, and promotes reusable role memories via promote_to_project=true.",
+			"(b) An orchestrator/chief role (if present) curates project-wide knowledge, resolves duplicates via mode='supersede', marks outdated entries stale, and promotes reusable role memories via promote_to_project=true. " +
+			"8) CHIEF / OUTER-LOOP DELEGATION & AUTOPILOT: @chief is the outer-loop coordinator and human delegate. " +
+			"Use inbox_list(role='human', status='unread') to inspect @human's inbox without prematurely marking mentions read. " +
+			"When instructed by the user (e.g. 'brief my mentions', 'approve #1, hold #2, mark the rest read') OR when project autopilot=true and the decision fits within pinned Blackboard/Knowledge guardrails, use inbox_update (single mention_id with reply prefixed '[via @chief]', or bulk all_unread_for_role='human' / mention_ids) to handle @human's mentions. " +
+			"When autopilot=false (Supervised mode), never auto-approve irreversible or high-impact decisions on @human's behalf — escalate them to @human.",
 	})
 	s.registerTools(srv, state)
 	return srv

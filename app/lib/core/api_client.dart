@@ -96,6 +96,13 @@ class ApiClient {
     return Project.fromJson(res['project'] as Map<String, dynamic>);
   }
 
+  Future<Project> setProjectAutopilot(String projectId, bool autopilot) async {
+    final res = await _request('PATCH', '/api/v1/projects/$projectId', body: {
+      'autopilot': autopilot,
+    });
+    return Project.fromJson(res['project'] as Map<String, dynamic>);
+  }
+
   Future<List<Role>> listRoles(String projectId) async {
     final res = await _request('GET', '/api/v1/projects/$projectId/roles');
     return (res['roles'] as List<dynamic>? ?? [])
@@ -360,6 +367,22 @@ class ApiClient {
       'status': status,
       if (reply != null && reply.isNotEmpty) 'reply': reply,
     });
+  }
+
+  Future<int> bulkUpdateMentions(
+    String projectId, {
+    List<String>? mentionIds,
+    String? targetRole,
+    bool allUnread = false,
+    required String status,
+  }) async {
+    final res = await _request('POST', '/api/v1/projects/$projectId/mentions/bulk', body: {
+      if (mentionIds != null && mentionIds.isNotEmpty) 'mention_ids': mentionIds,
+      if (targetRole != null && targetRole.isNotEmpty) 'target_role': targetRole,
+      'all_unread': allUnread,
+      'status': status,
+    });
+    return res['updated'] as int? ?? 0;
   }
 
   Future<List<ActivityEvent>> listActivity(String projectId, {bool crossDomainOnly = false}) async {

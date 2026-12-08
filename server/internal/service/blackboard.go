@@ -381,6 +381,97 @@ func (s *Service) UpdateMentionStatus(ctx context.Context, projectID, mentionID 
 	return m, nil
 }
 
+type BulkUpdateMentionsInput struct {
+	ProjectID      string
+	MentionIDs     []string
+	TargetRole     string // slug or ID (used when AllUnread is true)
+	AllUnread      bool
+	Status         domain.MentionStatus
+	ActorRoleID    string
+	ActorSessionID string
+}
+
+func (s *Service) BulkUpdateMentions(ctx context.Context, in BulkUpdateMentionsInput) (int, error) {
+	if in.Status != domain.MentionAcked && in.Status != domain.MentionResolved && in.Status != domain.MentionUnread {
+		return 0, fmt.Errorf("%w: invalid mention status %q", domain.ErrInvalidInput, in.Status)
+	}
+	proj, err := s.ResolveProject(ctx, in.ProjectID)
+	if err != nil {
+		return 0, err
+	}
+	actor, err := s.resolveActor(ctx, proj.ID, in.ActorRoleID, in.ActorSessionID)
+	if err != nil {
+		return 0, err
+	}
+
+	now := nowUTC()
+	nowStr := formatTime(now)
+	setRead := in.Status == domain.MentionAcked || in.Status == domain.MentionResolved
+
+	var whereClause string
+	var whereArgs []any
+	if len(in.MentionIDs) > 0 {
+		seen := make(map[string]bool, len(in.MentionIDs))
+		ids := make([]string, 0, len(in.MentionIDs))
+		for _, raw := range in.MentionIDs {
+			id := strings.TrimSpace(raw)
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			ids = append(ids, id)
+		}
+		if len(ids) == 0 {
+			return 0, fmt.Errorf("%w: mention_ids must contain at least one valid ID", domain.ErrInvalidInput)
+		}
+		placeholders := make([]string, len(ids))
+		whereArgs = append(whereArgs, proj.ID)
+		for i, id := range ids {
+			placeholders[i] = "?"
+			whereArgs = append(whereArgs, id)
+		}
+		whereClause = fmt.Sprintf(`project_id = ? AND id IN (%s)`, strings.Join(placeholders, ","))
+	} else if in.AllUnread && strings.TrimSpace(in.TargetRole) != "" {
+		r, err := s.GetRole(ctx, proj.ID, in.TargetRole)
+		if err != nil {
+			return 0, err
+		}
+		whereClause = `project_id = ? AND target_role_id = ? AND status = 'unread'`
+		whereArgs = []any{proj.ID, r.ID}
+	} else {
+		return 0, fmt.Errorf("%w: provide mention_ids or (all_unread=true and target_role)", domain.ErrInvalidInput)
+	}
+
+	var q string
+	var args []any
+	if setRead {
+		q = fmt.Sprintf(
+			`UPDATE mentions SET status = ?, handled_by_session_id = NULLIF(?, ''), read_at = COALESCE(read_at, ?), updated_at = ? WHERE %s`,
+			whereClause,
+		)
+		args = append(args, string(in.Status), actor.SessionID, nowStr, nowStr)
+	} else {
+		q = fmt.Sprintf(
+			`UPDATE mentions SET status = ?, handled_by_session_id = NULLIF(?, ''), updated_at = ? WHERE %s`,
+			whereClause,
+		)
+		args = append(args, string(in.Status), actor.SessionID, nowStr)
+	}
+	args = append(args, whereArgs...)
+
+	res, err := s.db.ExecContext(ctx, q, args...)
+	if err != nil {
+		return 0, err
+	}
+	affected, _ := res.RowsAffected()
+	if affected > 0 {
+		s.recordActivity(ctx, proj.ID, actor, "mention.bulk_"+string(in.Status), "mention", proj.ID, false,
+			fmt.Sprintf("%d mention(s) marked %s by @%s", affected, in.Status, actor.RoleSlug),
+			map[string]any{"count": affected, "status": string(in.Status), "target_role": in.TargetRole})
+	}
+	return int(affected), nil
+}
+
 func parseNullTimePtr(ns sql.NullString) *time.Time {
 	if !ns.Valid || strings.TrimSpace(ns.String) == "" {
 		return nil
@@ -536,16 +627,19 @@ type WaitInboxInput struct {
 	TimeoutSeconds  int
 	WatchBlackboard bool
 	WatchDAG        bool
+	WatchHumanInbox *bool
 	ActorRoleID     string
 	ActorSessionID  string
 }
 
 type WaitInboxResult struct {
-	Woke           bool                  `json:"woke"`
-	Reason         string                `json:"reason"`
-	RoleSlug       string                `json:"role_slug"`
-	TriggerEvent   *domain.ActivityEvent `json:"trigger_event,omitempty"`
-	UnreadMentions []domain.Mention      `json:"unread_mentions"`
+	Woke                bool                  `json:"woke"`
+	Reason              string                `json:"reason"`
+	RoleSlug            string                `json:"role_slug"`
+	Autopilot           bool                  `json:"autopilot"`
+	TriggerEvent        *domain.ActivityEvent `json:"trigger_event,omitempty"`
+	UnreadMentions      []domain.Mention      `json:"unread_mentions"`
+	HumanUnreadMentions []domain.Mention      `json:"human_unread_mentions,omitempty"`
 }
 
 func (s *Service) WaitForInboxEvents(ctx context.Context, in WaitInboxInput) (WaitInboxResult, error) {
@@ -578,6 +672,35 @@ func (s *Service) WaitForInboxEvents(ctx context.Context, in WaitInboxInput) (Wa
 		timeoutSec = 120
 	}
 
+	computeWatchHuman := func(p domain.Project) bool {
+		if targetRole.IsHuman {
+			return false
+		}
+		if in.WatchHumanInbox != nil {
+			return *in.WatchHumanInbox
+		}
+		return p.Autopilot && targetRole.Slug == "chief"
+	}
+	effectiveWatchHuman := computeWatchHuman(proj)
+
+	var humanRole domain.Role
+	if !targetRole.IsHuman {
+		if hr, hrErr := s.GetRole(ctx, proj.ID, "human"); hrErr == nil {
+			humanRole = hr
+		}
+	}
+
+	fetchHumanUnread := func(watchHuman bool) []domain.Mention {
+		if !watchHuman || humanRole.ID == "" {
+			return nil
+		}
+		list, err := s.ListMentions(ctx, proj.ID, humanRole.ID, string(domain.MentionUnread), 20)
+		if err != nil {
+			return nil
+		}
+		return list
+	}
+
 	// Subscribe before querying DB so no event is missed between query and wait.
 	var ch <-chan domain.ActivityEvent
 	var unsub func()
@@ -590,17 +713,24 @@ func (s *Service) WaitForInboxEvents(ctx context.Context, in WaitInboxInput) (Wa
 	if err != nil {
 		return WaitInboxResult{}, err
 	}
-	if len(unread) > 0 {
-		if actor.RoleID == targetRole.ID {
+	humanUnread := fetchHumanUnread(effectiveWatchHuman)
+	if len(unread) > 0 || len(humanUnread) > 0 {
+		if len(unread) > 0 && actor.RoleID == targetRole.ID {
 			if n, err := s.MarkMentionsRead(ctx, proj.ID, mentionIDsSlice(unread), targetRole.ID, actor.SessionID); err == nil && n > 0 {
 				stampUnreadReadAt(unread, nowUTC())
 			}
 		}
+		reason := "unread_mentions"
+		if len(unread) == 0 {
+			reason = "human_unread_mentions"
+		}
 		return WaitInboxResult{
-			Woke:           true,
-			Reason:         "unread_mentions",
-			RoleSlug:       targetRole.Slug,
-			UnreadMentions: unread,
+			Woke:                true,
+			Reason:              reason,
+			RoleSlug:            targetRole.Slug,
+			Autopilot:           proj.Autopilot,
+			UnreadMentions:      unread,
+			HumanUnreadMentions: humanUnread,
 		}, nil
 	}
 
@@ -609,6 +739,7 @@ func (s *Service) WaitForInboxEvents(ctx context.Context, in WaitInboxInput) (Wa
 			Woke:           false,
 			Reason:         "no_event_hub",
 			RoleSlug:       targetRole.Slug,
+			Autopilot:      proj.Autopilot,
 			UnreadMentions: []domain.Mention{},
 		}, nil
 	}
@@ -635,6 +766,7 @@ func (s *Service) WaitForInboxEvents(ctx context.Context, in WaitInboxInput) (Wa
 				Woke:           false,
 				Reason:         "timeout",
 				RoleSlug:       targetRole.Slug,
+				Autopilot:      proj.Autopilot,
 				UnreadMentions: []domain.Mention{},
 			}, nil
 		case ev, ok := <-ch:
@@ -643,13 +775,21 @@ func (s *Service) WaitForInboxEvents(ctx context.Context, in WaitInboxInput) (Wa
 					Woke:           false,
 					Reason:         "hub_closed",
 					RoleSlug:       targetRole.Slug,
+					Autopilot:      proj.Autopilot,
 					UnreadMentions: []domain.Mention{},
 				}, nil
 			}
 			wake := false
 			switch ev.Action {
 			case "mention.created":
-				if targetID, _ := ev.Payload["target_role_id"].(string); targetID == targetRole.ID {
+				targetID, _ := ev.Payload["target_role_id"].(string)
+				if targetID == targetRole.ID {
+					wake = true
+				} else if effectiveWatchHuman && humanRole.ID != "" && targetID == humanRole.ID {
+					wake = true
+				}
+			case "project.autopilot_changed":
+				if targetRole.Slug == "chief" {
 					wake = true
 				}
 			case "blackboard.posted":
@@ -663,6 +803,10 @@ func (s *Service) WaitForInboxEvents(ctx context.Context, in WaitInboxInput) (Wa
 			}
 			if wake {
 				touchSession()
+				if freshProj, pErr := s.ResolveProject(ctx, proj.ID); pErr == nil {
+					proj = freshProj
+					effectiveWatchHuman = computeWatchHuman(proj)
+				}
 				freshUnread, err := s.ListMentions(ctx, proj.ID, targetRole.ID, string(domain.MentionUnread), 20)
 				if err != nil {
 					freshUnread = []domain.Mention{}
@@ -672,13 +816,16 @@ func (s *Service) WaitForInboxEvents(ctx context.Context, in WaitInboxInput) (Wa
 						stampUnreadReadAt(freshUnread, nowUTC())
 					}
 				}
+				freshHumanUnread := fetchHumanUnread(effectiveWatchHuman)
 				evCopy := ev
 				return WaitInboxResult{
-					Woke:           true,
-					Reason:         ev.Action,
-					RoleSlug:       targetRole.Slug,
-					TriggerEvent:   &evCopy,
-					UnreadMentions: freshUnread,
+					Woke:                true,
+					Reason:              ev.Action,
+					RoleSlug:            targetRole.Slug,
+					Autopilot:           proj.Autopilot,
+					TriggerEvent:        &evCopy,
+					UnreadMentions:      freshUnread,
+					HumanUnreadMentions: freshHumanUnread,
 				}, nil
 			}
 		}

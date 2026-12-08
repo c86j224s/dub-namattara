@@ -9,6 +9,7 @@ func Migrate(db *sql.DB) error {
 			slug TEXT NOT NULL UNIQUE,
 			name TEXT NOT NULL,
 			description TEXT NOT NULL DEFAULT '',
+			autopilot INTEGER NOT NULL DEFAULT 0,
 			created_at TEXT NOT NULL,
 			updated_at TEXT NOT NULL
 		);`,
@@ -179,6 +180,7 @@ func Migrate(db *sql.DB) error {
 		}
 	}
 	for _, col := range []struct{ table, name, typ string }{
+		{"projects", "autopilot", "INTEGER NOT NULL DEFAULT 0"},
 		{"mentions", "read_at", "TEXT"},
 		{"agent_sessions", "model", "TEXT NOT NULL DEFAULT ''"},
 		{"agent_sessions", "reasoning_effort", "TEXT NOT NULL DEFAULT ''"},

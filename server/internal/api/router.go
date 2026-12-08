@@ -26,6 +26,7 @@ func NewRouter(svc *service.Service, hub *events.Hub) http.Handler {
 	mux.HandleFunc("GET /api/v1/health", h.health)
 	mux.HandleFunc("GET /api/v1/projects", h.listProjects)
 	mux.HandleFunc("POST /api/v1/projects", h.createProject)
+	mux.HandleFunc("PATCH /api/v1/projects/{projectId}", h.updateProject)
 	mux.HandleFunc("GET /api/v1/projects/{projectId}/overview", h.projectOverview)
 
 	mux.HandleFunc("GET /api/v1/projects/{projectId}/roles", h.listRoles)
@@ -59,6 +60,7 @@ func NewRouter(svc *service.Service, hub *events.Hub) http.Handler {
 
 	mux.HandleFunc("GET /api/v1/projects/{projectId}/mentions", h.listMentions)
 	mux.HandleFunc("POST /api/v1/projects/{projectId}/mentions", h.sendMention)
+	mux.HandleFunc("POST /api/v1/projects/{projectId}/mentions/bulk", h.bulkUpdateMentions)
 	mux.HandleFunc("PATCH /api/v1/projects/{projectId}/mentions/{mentionId}", h.updateMention)
 
 	mux.HandleFunc("GET /api/v1/projects/{projectId}/activity", h.listActivity)
@@ -149,6 +151,32 @@ func (h *Handler) createProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"project": proj, "human_role": human})
+}
+
+func (h *Handler) updateProject(w http.ResponseWriter, r *http.Request) {
+	proj, err := h.svc.ResolveProject(r.Context(), r.PathValue("projectId"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var body struct {
+		Autopilot *bool  `json:"autopilot"`
+		ActorRole string `json:"actor_role"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, fmt.Errorf("%w: %v", domain.ErrInvalidInput, err))
+		return
+	}
+	if body.Autopilot == nil {
+		writeError(w, fmt.Errorf("%w: autopilot field is required", domain.ErrInvalidInput))
+		return
+	}
+	updated, err := h.svc.SetProjectAutopilot(r.Context(), proj.ID, *body.Autopilot, h.actorRoleID(r, proj.ID, body.ActorRole), "")
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"project": updated})
 }
 
 func (h *Handler) projectOverview(w http.ResponseWriter, r *http.Request) {
@@ -697,6 +725,38 @@ func (h *Handler) updateMention(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"mention": m})
+}
+
+func (h *Handler) bulkUpdateMentions(w http.ResponseWriter, r *http.Request) {
+	proj, err := h.svc.ResolveProject(r.Context(), r.PathValue("projectId"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var body struct {
+		MentionIDs []string `json:"mention_ids"`
+		TargetRole string   `json:"target_role"`
+		AllUnread  bool     `json:"all_unread"`
+		Status     string   `json:"status"`
+		ActorRole  string   `json:"actor_role"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, fmt.Errorf("%w: %v", domain.ErrInvalidInput, err))
+		return
+	}
+	n, err := h.svc.BulkUpdateMentions(r.Context(), service.BulkUpdateMentionsInput{
+		ProjectID:   proj.ID,
+		MentionIDs:  body.MentionIDs,
+		TargetRole:  body.TargetRole,
+		AllUnread:   body.AllUnread,
+		Status:      domain.MentionStatus(body.Status),
+		ActorRoleID: h.actorRoleID(r, proj.ID, body.ActorRole),
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"updated": n})
 }
 
 func (h *Handler) listActivity(w http.ResponseWriter, r *http.Request) {

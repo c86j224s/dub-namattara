@@ -441,3 +441,68 @@ func TestMCPRequiresRoleAttachAfterReconnect(t *testing.T) {
 	_ = callToolJSON(t, cs, "dag_node_upsert", map[string]any{"kind": "task", "title": "Attached task"})
 	_ = callToolJSON(t, cs, "inbox_list", map[string]any{})
 }
+
+func TestMCPChiefProxyAndAutopilot(t *testing.T) {
+	ctx := context.Background()
+	db, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	svc := service.New(db, events.NewHub())
+	proj, humanRole, err := svc.CreateProject(ctx, service.CreateProjectInput{Slug: "auto-mcp", Name: "Auto MCP"})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	if _, err := svc.SetProjectAutopilot(ctx, proj.ID, true, humanRole.ID, ""); err != nil {
+		t.Fatalf("SetProjectAutopilot: %v", err)
+	}
+
+	mcpSrv := mcpserver.New(svc)
+	httpClient := &http.Client{Transport: handlerRoundTripper{handler: mcpSrv}}
+	connect := func(url, name string) *mcp.ClientSession {
+		client := mcp.NewClient(&mcp.Implementation{Name: name, Version: "1.0.0"}, nil)
+		cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+			Endpoint:             url,
+			HTTPClient:           httpClient,
+			DisableStandaloneSSE: true,
+		}, nil)
+		if err != nil {
+			t.Fatalf("connect %s: %v", name, err)
+		}
+		t.Cleanup(func() { _ = cs.Close() })
+		return cs
+	}
+
+	chief := connect("http://localhost:8787/mcp?project=auto-mcp&role=chief", "claude-code")
+	be := connect("http://localhost:8787/mcp?project=auto-mcp&role=backend", "codex")
+
+	_ = callToolJSON(t, chief, "workspace_overview", map[string]any{})
+	_ = callToolJSON(t, be, "workspace_overview", map[string]any{})
+
+	go func() {
+		time.Sleep(80 * time.Millisecond)
+		_ = callToolJSON(t, be, "mention_send", map[string]any{
+			"target_role": "human",
+			"message":     "Need decision on cache TTL",
+		})
+	}()
+
+	waitOut := callToolJSON(t, chief, "inbox_wait", map[string]any{"timeout_seconds": 5})
+	if waitOut["woke"] != true || waitOut["autopilot"] != true {
+		t.Fatalf("expected woke=true and autopilot=true, got %+v", waitOut)
+	}
+	hUnread, ok := waitOut["human_unread_mentions"].([]any)
+	if !ok || len(hUnread) != 1 {
+		t.Fatalf("expected 1 human_unread_mentions entry, got %+v", waitOut)
+	}
+
+	bulkOut := callToolJSON(t, chief, "inbox_update", map[string]any{
+		"all_unread_for_role": "human",
+		"status":              "resolved",
+	})
+	if int(bulkOut["updated"].(float64)) != 1 {
+		t.Fatalf("expected updated=1 from bulk inbox_update, got %+v", bulkOut)
+	}
+}

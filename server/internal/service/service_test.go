@@ -692,3 +692,85 @@ func TestSessionMetadataAndToolActivity(t *testing.T) {
 		}
 	}
 }
+
+func TestChiefAutopilotAndBulkMentions(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := newTestService(t)
+
+	proj, humanRole, err := svc.CreateProject(ctx, service.CreateProjectInput{Slug: "chief-proj", Name: "Chief Project"})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	if proj.Autopilot {
+		t.Fatalf("expected initial Autopilot=false")
+	}
+	roles, err := svc.ListRoles(ctx, proj.ID)
+	if err != nil {
+		t.Fatalf("ListRoles: %v", err)
+	}
+	hasChief := false
+	for _, r := range roles {
+		if r.Slug == "chief" {
+			hasChief = true
+			break
+		}
+	}
+	if !hasChief {
+		t.Fatalf("expected default chief role on CreateProject, got %+v", roles)
+	}
+
+	updatedProj, err := svc.SetProjectAutopilot(ctx, proj.ID, true, humanRole.ID, "")
+	if err != nil || !updatedProj.Autopilot {
+		t.Fatalf("SetProjectAutopilot(true): %+v err=%v", updatedProj, err)
+	}
+	resolved, err := svc.ResolveProject(ctx, proj.ID)
+	if err != nil || !resolved.Autopilot {
+		t.Fatalf("ResolveProject expected Autopilot=true, got %+v err=%v", resolved, err)
+	}
+
+	_, _, sessChief, err := svc.AttachSession(ctx, service.AttachSessionInput{Project: proj.ID, Role: "chief", ClientType: "claude-code"})
+	if err != nil {
+		t.Fatalf("attach chief: %v", err)
+	}
+	_, _, sessBE, err := svc.AttachSession(ctx, service.AttachSessionInput{Project: proj.ID, Role: "backend", ClientType: "codex", AutoCreate: true})
+	if err != nil {
+		t.Fatalf("attach backend: %v", err)
+	}
+
+	// Backend sends mention to @human; @chief in autopilot wakes and sees it without stamping ReadAt on @human's mention
+	go func() {
+		time.Sleep(80 * time.Millisecond)
+		_ = svc.SendMention(context.Background(), service.SendMentionInput{
+			ProjectID: proj.ID, TargetRole: "human", Message: "Approve DB migration?", ActorSessionID: sessBE.ID,
+		})
+	}()
+	waitRes, err := svc.WaitForInboxEvents(ctx, service.WaitInboxInput{
+		ProjectID: proj.ID, TimeoutSeconds: 5, WatchBlackboard: true, WatchDAG: true, ActorSessionID: sessChief.ID,
+	})
+	if err != nil {
+		t.Fatalf("WaitForInboxEvents: %v", err)
+	}
+	if !waitRes.Woke || !waitRes.Autopilot || len(waitRes.HumanUnreadMentions) != 1 {
+		t.Fatalf("expected chief autopilot wake with 1 human unread mention, got %+v", waitRes)
+	}
+	if waitRes.HumanUnreadMentions[0].ReadAt != nil {
+		t.Fatalf("expected @human mention ReadAt to remain nil when inspected by @chief")
+	}
+
+	// Add second unread mention to @human and bulk-resolve all unread for @human
+	if err := svc.SendMention(ctx, service.SendMentionInput{
+		ProjectID: proj.ID, TargetRole: "human", Message: "Second ping", ActorSessionID: sessBE.ID,
+	}); err != nil {
+		t.Fatalf("SendMention: %v", err)
+	}
+	n, err := svc.BulkUpdateMentions(ctx, service.BulkUpdateMentionsInput{
+		ProjectID: proj.ID, TargetRole: "human", AllUnread: true, Status: domain.MentionResolved, ActorSessionID: sessChief.ID,
+	})
+	if err != nil || n != 2 {
+		t.Fatalf("expected BulkUpdateMentions to update 2 rows, got %d err=%v", n, err)
+	}
+	remaining, err := svc.ListMentions(ctx, proj.ID, "human", "unread", 10)
+	if err != nil || len(remaining) != 0 {
+		t.Fatalf("expected 0 unread human mentions after bulk resolve, got %d err=%v", len(remaining), err)
+	}
+}

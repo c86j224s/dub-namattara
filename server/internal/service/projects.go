@@ -48,6 +48,17 @@ func (s *Service) CreateProject(ctx context.Context, in CreateProjectInput) (dom
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}
+	chiefRole := domain.Role{
+		ID:          newID(),
+		ProjectID:   proj.ID,
+		Slug:        "chief",
+		Name:        "Chief of Staff",
+		Description: "Outer-loop coordinator & human delegate — works interactively via Claude Code/Codex CLI or autonomously in Autopilot mode",
+		Scope:       domain.RoleScope{Tags: []string{"orchestration", "knowledge", "delegation"}},
+		IsHuman:     false,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -56,7 +67,7 @@ func (s *Service) CreateProject(ctx context.Context, in CreateProjectInput) (dom
 	defer func() { _ = tx.Rollback() }()
 
 	_, err = tx.ExecContext(ctx,
-		`INSERT INTO projects (id, slug, name, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO projects (id, slug, name, description, autopilot, created_at, updated_at) VALUES (?, ?, ?, ?, 0, ?, ?)`,
 		proj.ID, proj.Slug, proj.Name, proj.Description, formatTime(now), formatTime(now),
 	)
 	if err != nil {
@@ -75,6 +86,15 @@ func (s *Service) CreateProject(ctx context.Context, in CreateProjectInput) (dom
 		return domain.Project{}, domain.Role{}, err
 	}
 
+	_, err = tx.ExecContext(ctx,
+		`INSERT INTO roles (id, project_id, slug, name, description, scope_json, is_human, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+		chiefRole.ID, chiefRole.ProjectID, chiefRole.Slug, chiefRole.Name, chiefRole.Description,
+		marshalJSON(chiefRole.Scope, "{}"), formatTime(now), formatTime(now),
+	)
+	if err != nil {
+		return domain.Project{}, domain.Role{}, err
+	}
+
 	if err := tx.Commit(); err != nil {
 		return domain.Project{}, domain.Role{}, err
 	}
@@ -87,7 +107,7 @@ func (s *Service) CreateProject(ctx context.Context, in CreateProjectInput) (dom
 
 func (s *Service) ListProjects(ctx context.Context) ([]domain.Project, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, slug, name, description, created_at, updated_at FROM projects ORDER BY created_at DESC`,
+		`SELECT id, slug, name, description, autopilot, created_at, updated_at FROM projects ORDER BY created_at DESC`,
 	)
 	if err != nil {
 		return nil, err
@@ -96,10 +116,12 @@ func (s *Service) ListProjects(ctx context.Context) ([]domain.Project, error) {
 	out := make([]domain.Project, 0)
 	for rows.Next() {
 		var p domain.Project
+		var autopilotInt int
 		var ca, ua string
-		if err := rows.Scan(&p.ID, &p.Slug, &p.Name, &p.Description, &ca, &ua); err != nil {
+		if err := rows.Scan(&p.ID, &p.Slug, &p.Name, &p.Description, &autopilotInt, &ca, &ua); err != nil {
 			return nil, err
 		}
+		p.Autopilot = autopilotInt == 1
 		p.CreatedAt = parseTime(ca)
 		p.UpdatedAt = parseTime(ua)
 		out = append(out, p)
@@ -113,20 +135,50 @@ func (s *Service) ResolveProject(ctx context.Context, idOrSlug string) (domain.P
 		return domain.Project{}, fmt.Errorf("%w: project identifier is required", domain.ErrInvalidInput)
 	}
 	var p domain.Project
+	var autopilotInt int
 	var ca, ua string
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, slug, name, description, created_at, updated_at FROM projects WHERE id = ? OR slug = ?`,
+		`SELECT id, slug, name, description, autopilot, created_at, updated_at FROM projects WHERE id = ? OR slug = ?`,
 		key, normalizeSlug(key),
-	).Scan(&p.ID, &p.Slug, &p.Name, &p.Description, &ca, &ua)
+	).Scan(&p.ID, &p.Slug, &p.Name, &p.Description, &autopilotInt, &ca, &ua)
 	if err == sql.ErrNoRows {
 		return domain.Project{}, fmt.Errorf("%w: project %q", domain.ErrNotFound, idOrSlug)
 	}
 	if err != nil {
 		return domain.Project{}, err
 	}
+	p.Autopilot = autopilotInt == 1
 	p.CreatedAt = parseTime(ca)
 	p.UpdatedAt = parseTime(ua)
 	return p, nil
+}
+
+func (s *Service) SetProjectAutopilot(ctx context.Context, projectID string, autopilot bool, actorRoleID, actorSessID string) (domain.Project, error) {
+	proj, err := s.ResolveProject(ctx, projectID)
+	if err != nil {
+		return domain.Project{}, err
+	}
+	actor, err := s.resolveActor(ctx, proj.ID, actorRoleID, actorSessID)
+	if err != nil {
+		return domain.Project{}, err
+	}
+	autoInt := 0
+	if autopilot {
+		autoInt = 1
+	}
+	now := nowUTC()
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE projects SET autopilot = ?, updated_at = ? WHERE id = ?`,
+		autoInt, formatTime(now), proj.ID,
+	); err != nil {
+		return domain.Project{}, err
+	}
+	proj.Autopilot = autopilot
+	proj.UpdatedAt = now
+
+	s.recordActivity(ctx, proj.ID, actor, "project.autopilot_changed", "project", proj.ID, false,
+		fmt.Sprintf("Project autopilot set to %v", autopilot), map[string]any{"autopilot": autopilot})
+	return proj, nil
 }
 
 func (s *Service) GetWorkspaceOverview(ctx context.Context, projectID string) (domain.WorkspaceOverview, error) {

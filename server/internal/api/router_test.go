@@ -96,4 +96,22 @@ func TestRESTEndpoints(t *testing.T) {
 	} else if !bytes.Contains(rec.Body.Bytes(), []byte(`"targets":["backend","human"]`)) {
 		t.Fatalf("expected deduplicated targets, got %s", rec.Body.String())
 	}
+
+	if rec := doReq(http.MethodPatch, "/api/v1/projects/demo", map[string]any{
+		"autopilot": true,
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("patch autopilot expected 200, got %d (%s)", rec.Code, rec.Body.String())
+	} else if !bytes.Contains(rec.Body.Bytes(), []byte(`"autopilot":true`)) {
+		t.Fatalf("expected autopilot:true in response, got %s", rec.Body.String())
+	}
+
+	if rec := doReq(http.MethodPost, "/api/v1/projects/demo/mentions/bulk", map[string]any{
+		"target_role": "human",
+		"all_unread":  true,
+		"status":      "resolved",
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("bulk mentions expected 200, got %d (%s)", rec.Code, rec.Body.String())
+	} else if !bytes.Contains(rec.Body.Bytes(), []byte(`"updated":1`)) {
+		t.Fatalf("expected updated:1 in bulk response, got %s", rec.Body.String())
+	}
 }

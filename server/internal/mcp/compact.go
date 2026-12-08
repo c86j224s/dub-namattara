@@ -166,6 +166,7 @@ func compactOverview(ov domain.WorkspaceOverview) map[string]any {
 			"slug":        ov.Project.Slug,
 			"name":        ov.Project.Name,
 			"description": ov.Project.Description,
+			"autopilot":   ov.Project.Autopilot,
 		},
 		"roles":             roles,
 		"pinned_posts":      pinned,

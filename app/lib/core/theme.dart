@@ -145,6 +145,7 @@ class AppTheme {
     switch (s) {
       case 'human':
         return const Color(0xFFEC4899);
+      case 'chief':
       case 'architect':
       case 'lead':
       case 'planner':

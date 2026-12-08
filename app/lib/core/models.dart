@@ -3,6 +3,7 @@ class Project {
   final String slug;
   final String name;
   final String description;
+  final bool autopilot;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -11,6 +12,7 @@ class Project {
     required this.slug,
     required this.name,
     required this.description,
+    this.autopilot = false,
     required this.createdAt,
     required this.updatedAt,
   });
@@ -20,6 +22,7 @@ class Project {
         slug: j['slug'] as String? ?? '',
         name: j['name'] as String? ?? '',
         description: j['description'] as String? ?? '',
+        autopilot: j['autopilot'] as bool? ?? false,
         createdAt: DateTime.tryParse(j['created_at'] as String? ?? '') ?? DateTime.now(),
         updatedAt: DateTime.tryParse(j['updated_at'] as String? ?? '') ?? DateTime.now(),
       );

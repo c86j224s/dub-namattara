@@ -24,6 +24,7 @@ class _AppShellState extends ConsumerState<AppShell> {
   String? _connectedProjectId;
   Timer? _fallbackTimer;
   Timer? _sseDebounceTimer;
+  bool _refreshProjectsPending = false;
 
   @override
   void dispose() {
@@ -33,12 +34,19 @@ class _AppShellState extends ConsumerState<AppShell> {
     super.dispose();
   }
 
-  void _scheduleSSERefresh() {
+  void _scheduleSSERefresh([String? eventName]) {
+    if (eventName == 'project.autopilot_changed') {
+      _refreshProjectsPending = true;
+    }
     if (_sseDebounceTimer?.isActive ?? false) return;
     _sseDebounceTimer = Timer(const Duration(milliseconds: 300), () {
       _sseDebounceTimer = null;
       if (mounted) {
         invalidateProjectData(ref);
+        if (_refreshProjectsPending) {
+          _refreshProjectsPending = false;
+          ref.invalidate(projectsProvider);
+        }
       }
     });
   }
@@ -56,7 +64,7 @@ class _AppShellState extends ConsumerState<AppShell> {
     final base = ref.read(apiClientProvider).baseUrl;
     _sse.connect(
       '$base/api/v1/projects/$projectId/events',
-      (eventName, data) => _scheduleSSERefresh(),
+      (eventName, data) => _scheduleSSERefresh(eventName),
       (connected) {
         Future.microtask(() {
           if (mounted) {
@@ -95,6 +103,9 @@ class _AppShellState extends ConsumerState<AppShell> {
     final activeProjectId = (selectedId != null && projects.any((p) => p.id == selectedId))
         ? selectedId
         : (projects.isNotEmpty ? projects.first.id : null);
+    final activeProject = activeProjectId == null
+        ? null
+        : projects.cast<Project?>().firstWhere((p) => p?.id == activeProjectId, orElse: () => null);
 
     if (activeProjectId != null && activeProjectId != selectedId) {
       Future.microtask(() => ref.read(selectedProjectIdProvider.notifier).select(activeProjectId));
@@ -197,6 +208,37 @@ class _AppShellState extends ConsumerState<AppShell> {
                   ),
                 ),
                 const Spacer(),
+                if (activeProject != null) ...[
+                  _AutopilotTogglePill(
+                    autopilot: activeProject.autopilot,
+                    onToggle: () async {
+                      final next = !activeProject.autopilot;
+                      try {
+                        await ref.read(apiClientProvider).setProjectAutopilot(activeProject.id, next);
+                        ref.invalidate(projectsProvider);
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                next
+                                    ? 'Autopilot ON — @chief also monitors @human inbox'
+                                    : 'Supervised mode — @chief acts on delegation only',
+                              ),
+                              duration: const Duration(seconds: 2),
+                            ),
+                          );
+                        }
+                      } catch (e) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('Failed to toggle autopilot: $e')),
+                          );
+                        }
+                      }
+                    },
+                  ),
+                  const SizedBox(width: 8),
+                ],
                 if (activeProjectId != null) ...[
                   MetricPill(
                     label: 'online',
@@ -464,6 +506,64 @@ class _AppShellState extends ConsumerState<AppShell> {
       ref.invalidate(projectsProvider);
       ref.read(selectedProjectIdProvider.notifier).select(p.id);
     }
+  }
+}
+
+class _AutopilotTogglePill extends StatelessWidget {
+  final bool autopilot;
+  final VoidCallback onToggle;
+
+  const _AutopilotTogglePill({required this.autopilot, required this.onToggle});
+
+  @override
+  Widget build(BuildContext context) {
+    final color = autopilot ? AppTheme.gold : const Color(0xFF94A3B8);
+    return Tooltip(
+      message: autopilot
+          ? 'Autopilot ON: @chief monitors @human inbox too. Click for Supervised mode.'
+          : 'Supervised mode: @chief acts on delegation. Click to enable Autopilot.',
+      child: InkWell(
+        borderRadius: BorderRadius.circular(999),
+        onTap: onToggle,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          decoration: BoxDecoration(
+            color: autopilot ? AppTheme.gold.withValues(alpha: 0.16) : AppTheme.bg.withValues(alpha: 0.65),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: autopilot ? AppTheme.gold.withValues(alpha: 0.65) : AppTheme.borderBright,
+            ),
+            boxShadow: [
+              if (autopilot)
+                BoxShadow(
+                  color: AppTheme.gold.withValues(alpha: 0.16),
+                  blurRadius: 10,
+                ),
+            ],
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (autopilot)
+                const PulsingDot(color: AppTheme.gold, size: 7, animate: true)
+              else
+                Icon(Icons.shield_outlined, size: 13, color: color),
+              const SizedBox(width: 6),
+              Text(
+                autopilot ? 'AUTOPILOT' : 'SUPERVISED',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.4,
+                  color: color,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 
