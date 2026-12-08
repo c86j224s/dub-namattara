@@ -107,7 +107,11 @@ func (s *Server) newBoundMCPServer(hints connectHints) *mcp.Server {
 		Name:    "dub-namattara",
 		Version: "0.1.0",
 	}, &mcp.ServerOptions{
-		Instructions: "Central multi-agent coordination MCP server. Start with workspace_overview and inbox_list; attach to a project/role with role_attach if not already bound via URL query params.",
+		Instructions: "Central multi-agent coordination MCP server. " +
+			"1) If not yet attached via URL params, call role_attach first. " +
+			"2) Check inbox_list(status='unread') at session start, after completing each milestone, and BEFORE concluding your final response. " +
+			"3) Whenever a tool response includes '_inbox', read and handle those mentions immediately and mark them via inbox_update. " +
+			"4) When waiting on another role/@human or running as a persistent worker, call inbox_wait(timeout_seconds=55) to block until new mentions or updates arrive.",
 	})
 	s.registerTools(srv, state)
 	return srv

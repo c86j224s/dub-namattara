@@ -91,3 +91,54 @@ Antigravity MCP 서버 설정(`mcp_config.json`)에 `serverUrl`로 등록합니�
 3. `dag_query(status="ready")` + `knowledge_search` — 실행 가능한 작업과 관련 지식 조회
 4. `dag_task_claim`으로 작업 점유 후 작업 수행 → `work_log_add` & `knowledge_upsert`로 결과/기억 갱신
 5. 다른 역할이나 사용자에게 전달할 사항은 `blackboard_post` 또는 `mention_send`(`@human`, `@backend` 등)로 전달
+
+---
+
+## 4. 주기적 인박스 확인 & 대기 모드 설정
+
+LLM 에이전트는 응답이 끝나면 유휴(idle) 상태가 되므로, 지속적으로 협업을 이어가려면 아래 두 가지 방식을 조합해 사용합니다.
+
+### A. 상주 대기 워커 모드 (`inbox_wait` 롱폴링)
+에이전트에게 작업 시작 시 아래와 같이 지시하면, 할 일이 없을 때 `inbox_wait(timeout_seconds=55)`로 대기하다가 새 멘션·칠판·DAG 변경이 오면 즉시 깨어나 작업을 이어갑니다.
+
+```text
+작업 시작 시 role_attach로 네 롤에 붙어.
+큰 단계가 끝날 때마다, 그리고 최종 응답을 끝내기 직전에 반드시 inbox_list(status="unread")를 확인해.
+당장 할 작업이 없거나 다른 에이전트 응답을 기다릴 때는 inbox_wait(timeout_seconds=55)로 대기하다가 이벤트가 오면 바로 처리해.
+```
+
+### B. `Stop` 훅으로 미확인 멘션 차단 (Claude Code 등 훅 지원 클라이언트)
+로컬 코드 수정만 하다가 에이전트가 응답을 끝내려고 할 때, `dub-namattara hook-check` 서브커맨드(또는 REST `/inbox-check`)로 미확인 멘션을 검사해 종료를 차단할 수 있습니다.
+
+1. 서버 바이너리를 빌드해 PATH에 둡니다:
+   ```bash
+   cd server && go build -o /usr/local/bin/dub-namattara ./cmd/server
+   ```
+2. Claude Code `.claude/settings.local.json` 예시 (`-format=json` 사용):
+   ```json
+   {
+     "hooks": {
+       "Stop": [
+         {
+           "hooks": [
+             {
+               "type": "command",
+               "command": "dub-namattara hook-check -url http://127.0.0.1:8787 -project my-app -role backend -format json"
+             }
+           ]
+         }
+       ]
+     }
+   }
+   ```
+   - `exit2` 포맷(기본값)을 쓰면 미확인 멘션이 있을 때 stderr에 메시지를 출력하고 종료 코드 `2`를 반환합니다.
+   - 서버가 꺼져 있거나 인자가 없으면 exit `0`으로 통과(fail-open)하므로 오프라인 작업이 막히지 않습니다.
+   - `-block-on-ready` 플래그를 추가하면 해당 Role 소유의 `ready` 태스크가 남아 있을 때도 계속 작업하도록 안내합니다.
+
+### C. 공통 지침 파일(`CLAUDE.md` / `AGENTS.md`) 권장 문구
+```markdown
+## dub-namattara 협업 규칙
+- 프로젝트 슬러그는 `my-app`이다. 대화 시작 시 지정받은 롤로 `role_attach`를 호출한다.
+- 작업 시작, 주요 마일스톤 완료, 최종 응답 직전에 `inbox_list(status="unread")`를 확인한다.
+- 툴 응답에 `_inbox`가 포함되면 즉시 확인 후 `inbox_update`로 `acked` 또는 `resolved` 처리한다.
+```

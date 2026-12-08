@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -21,6 +24,10 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "hook-check" {
+		os.Exit(runHookCheck(os.Args[2:]))
+	}
+
 	addr := flag.String("addr", ":8787", "HTTP listen address")
 	dbPath := flag.String("db", "./data/dub-namattara.db", "SQLite database path")
 	webDir := flag.String("web-dir", "../app/build/web", "Directory containing built Flutter Web static assets")
@@ -94,4 +101,76 @@ func spaHandler(webDir string) http.Handler {
 		}
 		http.ServeFile(w, r, indexPath)
 	})
+}
+
+func runHookCheck(args []string) int {
+	fs := flag.NewFlagSet("hook-check", flag.ContinueOnError)
+	baseURL := fs.String("url", envOr("DUB_URL", "http://127.0.0.1:8787"), "dub-namattara server base URL")
+	project := fs.String("project", os.Getenv("DUB_PROJECT"), "Project ID or slug")
+	role := fs.String("role", os.Getenv("DUB_ROLE"), "Role ID or slug")
+	blockOnReady := fs.Bool("block-on-ready", false, "Also block when ready tasks remain for this role")
+	format := fs.String("format", "exit2", "Output format on block: exit2 (stderr + exit 2) or json (stdout Claude Code decision JSON)")
+	if err := fs.Parse(args); err != nil {
+		return 0
+	}
+	if strings.TrimSpace(*project) == "" || strings.TrimSpace(*role) == "" {
+		return 0
+	}
+
+	endpoint := fmt.Sprintf("%s/api/v1/projects/%s/roles/%s/inbox-check",
+		strings.TrimRight(*baseURL, "/"),
+		url.PathEscape(strings.TrimSpace(*project)),
+		url.PathEscape(strings.TrimSpace(*role)),
+	)
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get(endpoint)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		return 0
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	var check service.RoleInboxCheck
+	if err := json.NewDecoder(resp.Body).Decode(&check); err != nil {
+		return 0
+	}
+	shouldBlock := check.UnreadCount > 0 || (*blockOnReady && check.ReadyTaskCount > 0)
+	if !shouldBlock {
+		return 0
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "[dub-namattara] @%s (%s) has %d unread mention(s)", check.RoleSlug, check.ProjectSlug, check.UnreadCount)
+	if *blockOnReady && check.ReadyTaskCount > 0 {
+		fmt.Fprintf(&b, " and %d ready task(s)", check.ReadyTaskCount)
+	}
+	fmt.Fprint(&b, ".")
+	for _, m := range check.Mentions {
+		from := m.FromRoleSlug
+		if from == "" {
+			from = "system"
+		}
+		fmt.Fprintf(&b, " [@%s: %s]", from, m.Message)
+	}
+	fmt.Fprint(&b, " Call inbox_list and handle them with inbox_update before concluding.")
+	reason := b.String()
+
+	if strings.ToLower(*format) == "json" {
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
+			"decision": "block",
+			"reason":   reason,
+		})
+		return 0
+	}
+	fmt.Fprintln(os.Stderr, reason)
+	return 2
+}
+
+func envOr(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
 }

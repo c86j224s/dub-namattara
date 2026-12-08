@@ -652,4 +652,49 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		}
 		return s.respond(ctx, b, map[string]any{"mention": m})
 	})
+
+	// 23. inbox_wait
+	type inboxWaitIn struct {
+		Project         string `json:"project,omitempty" jsonschema:"Project ID or slug"`
+		Role            string `json:"role,omitempty" jsonschema:"Role slug or ID to watch (defaults to current role)"`
+		TimeoutSeconds  int    `json:"timeout_seconds,omitempty" jsonschema:"Long-poll wait duration in seconds (1-120, default 55)"`
+		WatchBlackboard *bool  `json:"watch_blackboard,omitempty" jsonschema:"Wake on new blackboard posts from other roles (default true)"`
+		WatchDAG        *bool  `json:"watch_dag,omitempty" jsonschema:"Wake on DAG node/status changes from other roles (default true)"`
+	}
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "inbox_wait",
+		Description: "Long-poll until an unread mention, blackboard post, or DAG update arrives for your role (or timeout_seconds elapses). Returns immediately if unread mentions already exist.",
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in inboxWaitIn) (*mcp.CallToolResult, any, error) {
+		b, err := s.resolveBinding(ctx, req, state, in.Project)
+		if err != nil {
+			return nil, nil, err
+		}
+		watchBB := true
+		if in.WatchBlackboard != nil {
+			watchBB = *in.WatchBlackboard
+		}
+		watchDAG := true
+		if in.WatchDAG != nil {
+			watchDAG = *in.WatchDAG
+		}
+		res, err := s.svc.WaitForInboxEvents(ctx, service.WaitInboxInput{
+			ProjectID:       b.ProjectID,
+			Role:            in.Role,
+			TimeoutSeconds:  in.TimeoutSeconds,
+			WatchBlackboard: watchBB,
+			WatchDAG:        watchDAG,
+			ActorRoleID:     b.RoleID,
+			ActorSessionID:  b.SessionID,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		return s.respond(ctx, b, map[string]any{
+			"woke":            res.Woke,
+			"reason":          res.Reason,
+			"role_slug":       res.RoleSlug,
+			"trigger_event":   res.TriggerEvent,
+			"unread_mentions": res.UnreadMentions,
+		})
+	})
 }

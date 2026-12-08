@@ -31,6 +31,7 @@ func NewRouter(svc *service.Service, hub *events.Hub) http.Handler {
 	mux.HandleFunc("GET /api/v1/projects/{projectId}/roles", h.listRoles)
 	mux.HandleFunc("POST /api/v1/projects/{projectId}/roles", h.upsertRole)
 	mux.HandleFunc("PUT /api/v1/projects/{projectId}/roles/{roleId}", h.upsertRole)
+	mux.HandleFunc("GET /api/v1/projects/{projectId}/roles/{roleId}/inbox-check", h.inboxCheck)
 
 	mux.HandleFunc("GET /api/v1/projects/{projectId}/sessions", h.listSessions)
 	mux.HandleFunc("POST /api/v1/projects/{projectId}/sessions/{sessionId}/detach", h.detachSession)
@@ -703,4 +704,33 @@ func (h *Handler) streamEvents(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
+}
+
+func (h *Handler) inboxCheck(w http.ResponseWriter, r *http.Request) {
+	check, err := h.svc.GetRoleInboxCheck(r.Context(), r.PathValue("projectId"), r.PathValue("roleId"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if r.URL.Query().Get("format") == "hook-text" {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		if check.UnreadCount == 0 {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "[dub-namattara] @%s has %d unread mention(s) in %s:\n", check.RoleSlug, check.UnreadCount, check.ProjectSlug)
+		for _, m := range check.Mentions {
+			from := m.FromRoleSlug
+			if from == "" {
+				from = "system"
+			}
+			fmt.Fprintf(&b, "- from @%s (%s): %s\n", from, m.SourceType, m.Message)
+		}
+		fmt.Fprint(&b, "Call inbox_list and handle these mentions with inbox_update before finishing.")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(b.String()))
+		return
+	}
+	writeJSON(w, http.StatusOK, check)
 }

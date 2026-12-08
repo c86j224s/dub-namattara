@@ -74,4 +74,16 @@ func TestRESTEndpoints(t *testing.T) {
 	} else if !bytes.Contains(rec.Body.Bytes(), []byte("Notify @backend")) {
 		t.Fatalf("expected mention in response, got %s", rec.Body.String())
 	}
+
+	if rec := doReq(http.MethodGet, "/api/v1/projects/demo/roles/backend/inbox-check", nil); rec.Code != http.StatusOK {
+		t.Fatalf("inbox-check json expected 200, got %d", rec.Code)
+	} else if !bytes.Contains(rec.Body.Bytes(), []byte(`"unread_count":1`)) {
+		t.Fatalf("expected unread_count:1 in inbox-check, got %s", rec.Body.String())
+	}
+
+	if rec := doReq(http.MethodGet, "/api/v1/projects/demo/roles/backend/inbox-check?format=hook-text", nil); rec.Code != http.StatusOK {
+		t.Fatalf("inbox-check hook-text expected 200, got %d", rec.Code)
+	} else if !bytes.Contains(rec.Body.Bytes(), []byte("1 unread mention(s)")) {
+		t.Fatalf("expected hook-text message, got %s", rec.Body.String())
+	}
 }

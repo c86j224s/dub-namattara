@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -93,13 +94,13 @@ func TestStreamableHTTPMultiAgentFlow(t *testing.T) {
 	claude := connect("claude-code", baseURL+"?project=alpha&role=backend&client=claude-code&label=claude-2")
 	agy := connect("antigravity", baseURL+"?project=alpha&role=architect&client=antigravity&label=agy-arch")
 
-	// Verify all 22 tools are registered
+	// Verify all 23 tools are registered
 	toolsRes, err := codex.ListTools(ctx, nil)
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
 	}
-	if len(toolsRes.Tools) != 22 {
-		t.Fatalf("expected 22 MCP tools, got %d", len(toolsRes.Tools))
+	if len(toolsRes.Tools) != 23 {
+		t.Fatalf("expected 23 MCP tools, got %d", len(toolsRes.Tools))
 	}
 
 	// Codex creates a DAG node & knowledge node (auto-attaches on first tool call)
@@ -204,5 +205,57 @@ func TestSharedWorkspaceURLDynamicRoleAttach(t *testing.T) {
 	roles := rolesOut["roles"].([]any)
 	if len(roles) < 3 {
 		t.Fatalf("expected human + frontend + backend roles, got %d", len(roles))
+	}
+}
+
+func TestMCPInboxWaitWakeup(t *testing.T) {
+	ctx := context.Background()
+	db, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	svc := service.New(db, events.NewHub())
+	mcpSrv := mcpserver.New(svc)
+	httpClient := &http.Client{Transport: handlerRoundTripper{handler: mcpSrv}}
+
+	connect := func(url, name string) *mcp.ClientSession {
+		client := mcp.NewClient(&mcp.Implementation{Name: name, Version: "1.0.0"}, nil)
+		cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+			Endpoint:             url,
+			HTTPClient:           httpClient,
+			DisableStandaloneSSE: true,
+		}, nil)
+		if err != nil {
+			t.Fatalf("connect %s: %v", name, err)
+		}
+		t.Cleanup(func() { _ = cs.Close() })
+		return cs
+	}
+
+	be := connect("http://localhost:8787/mcp?project=wait-mcp&role=backend", "codex")
+	arch := connect("http://localhost:8787/mcp?project=wait-mcp&role=architect", "claude-code")
+
+	// Initialize both bindings cleanly
+	_ = callToolJSON(t, be, "workspace_overview", map[string]any{})
+	_ = callToolJSON(t, arch, "workspace_overview", map[string]any{})
+
+	// Architect sends mention shortly after backend calls inbox_wait
+	go func() {
+		time.Sleep(80 * time.Millisecond)
+		_ = callToolJSON(t, arch, "mention_send", map[string]any{
+			"target_role": "backend",
+			"message":     "Wake up and check API schema",
+		})
+	}()
+
+	waitOut := callToolJSON(t, be, "inbox_wait", map[string]any{"timeout_seconds": 5})
+	if waitOut["woke"] != true {
+		t.Fatalf("expected inbox_wait woke=true, got %+v", waitOut)
+	}
+	unread := waitOut["unread_mentions"].([]any)
+	if len(unread) != 1 {
+		t.Fatalf("expected 1 unread mention on wakeup, got %+v", unread)
 	}
 }

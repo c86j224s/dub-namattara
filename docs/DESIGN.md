@@ -68,7 +68,7 @@ DB 오픈 시 `PRAGMA journal_mode=WAL;`, `PRAGMA foreign_keys=ON;`, `PRAGMA bus
 
 ---
 
-## 3. MCP 툴 명세 (22개, Streamable HTTP `/mcp`)
+## 3. MCP 툴 명세 (23개, Streamable HTTP `/mcp`)
 
 클라이언트는 `/mcp?project=<slug>&role=<slug>&client=<type>&label=<name>` (또는 `X-Project`, `X-Role`, `X-Client-Type`, `X-Client-Label` 헤더)로 접속 시 첫 툴 호출에서 자동 바인딩되며, `/mcp` 단독 접속 후 `role_attach`로 동적 바인딩·전환도 가능합니다.
 
@@ -101,7 +101,7 @@ DB 오픈 시 `PRAGMA journal_mode=WAL;`, `PRAGMA foreign_keys=ON;`, `PRAGMA bus
 | `knowledge_subgraph` | 지정 노드 기준 `depth`(1~3) N-hop 서브그래프 및 연결된 DAG 링크 조회 |
 | `knowledge_history` | `supersedes_id` 체인을 따라 과거·후속 버전 이력 조회 |
 
-### 공통 칠판 & 멘션 (5)
+### 공통 칠판 & 멘션 (6)
 | 툴 이름 | 주요 기능 |
 |---|---|
 | `blackboard_post` | 공통 칠판 글 또는 스레드 답글 작성 (`pinned` 설정, `@role`/`@all` 자동 멘션) |
@@ -109,6 +109,7 @@ DB 오픈 시 `PRAGMA journal_mode=WAL;`, `PRAGMA foreign_keys=ON;`, `PRAGMA bus
 | `mention_send` | 특정 `@role`, `@human`, `@all`에게 직접 멘션 발신 |
 | `inbox_list` | 현재 Role(또는 지정 Role)의 멘션 인박스 조회 (`unread`, `acked`, `resolved`) |
 | `inbox_update` | 멘션 상태 `acked` / `resolved` 업데이트 (선택적 회신 메시지 발송) |
+| `inbox_wait` | 롱폴링(기본 55초)으로 새 멘션·칠판·DAG 변경 이벤트를 대기 후 즉시 반환 |
 
 ---
 
@@ -120,6 +121,7 @@ DB 오픈 시 `PRAGMA journal_mode=WAL;`, `PRAGMA foreign_keys=ON;`, `PRAGMA bus
 | `GET /api/v1/projects`, `POST /api/v1/projects` | 프로젝트 목록 조회 / 생성(`human` Role 자동 생성) |
 | `GET /api/v1/projects/{id}/overview` | 프로젝트 종합 현황 |
 | `GET/POST /api/v1/projects/{id}/roles`, `PUT .../roles/{roleId}` | Role 및 담당 영역 관리 |
+| `GET /api/v1/projects/{id}/roles/{roleId}/inbox-check` | Stop 훅/외부 체크용 미확인 멘션 및 `ready` 태스크 요약 (`?format=hook-text` 지원) |
 | `GET /api/v1/projects/{id}/sessions`, `POST .../sessions/{sid}/detach` | 활성/해제 세션 조회 및 UI 강제 Detach |
 | `GET /api/v1/projects/{id}/dag` | DAG 전체 노드·엣지 조회 |
 | `POST /api/v1/projects/{id}/dag/nodes`, `PUT .../dag/nodes/{nid}` | DAG 노드 생성/수정 |

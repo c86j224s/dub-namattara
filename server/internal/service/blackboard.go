@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"time"
 
 	"dub-namattara/server/internal/domain"
 )
@@ -366,4 +367,194 @@ func (s *Service) ListActivity(ctx context.Context, projectID string, crossDomai
 		out = append(out, ev)
 	}
 	return out, rows.Err()
+}
+
+type WaitInboxInput struct {
+	ProjectID       string
+	Role            string
+	TimeoutSeconds  int
+	WatchBlackboard bool
+	WatchDAG        bool
+	ActorRoleID     string
+	ActorSessionID  string
+}
+
+type WaitInboxResult struct {
+	Woke           bool                  `json:"woke"`
+	Reason         string                `json:"reason"`
+	RoleSlug       string                `json:"role_slug"`
+	TriggerEvent   *domain.ActivityEvent `json:"trigger_event,omitempty"`
+	UnreadMentions []domain.Mention      `json:"unread_mentions"`
+}
+
+func (s *Service) WaitForInboxEvents(ctx context.Context, in WaitInboxInput) (WaitInboxResult, error) {
+	proj, err := s.ResolveProject(ctx, in.ProjectID)
+	if err != nil {
+		return WaitInboxResult{}, err
+	}
+	actor, err := s.resolveActor(ctx, proj.ID, in.ActorRoleID, in.ActorSessionID)
+	if err != nil {
+		return WaitInboxResult{}, err
+	}
+
+	targetRoleKey := strings.TrimSpace(in.Role)
+	if targetRoleKey == "" {
+		targetRoleKey = actor.RoleID
+	}
+	if targetRoleKey == "" {
+		return WaitInboxResult{}, fmt.Errorf("%w: target role is required", domain.ErrInvalidInput)
+	}
+	targetRole, err := s.GetRole(ctx, proj.ID, targetRoleKey)
+	if err != nil {
+		return WaitInboxResult{}, err
+	}
+
+	timeoutSec := in.TimeoutSeconds
+	if timeoutSec <= 0 {
+		timeoutSec = 55
+	}
+	if timeoutSec > 120 {
+		timeoutSec = 120
+	}
+
+	// Subscribe before querying DB so no event is missed between query and wait.
+	var ch <-chan domain.ActivityEvent
+	var unsub func()
+	if s.hub != nil {
+		ch, unsub = s.hub.Subscribe(proj.ID)
+		defer unsub()
+	}
+
+	unread, err := s.ListMentions(ctx, proj.ID, targetRole.ID, string(domain.MentionUnread), 20)
+	if err != nil {
+		return WaitInboxResult{}, err
+	}
+	if len(unread) > 0 {
+		return WaitInboxResult{
+			Woke:           true,
+			Reason:         "unread_mentions",
+			RoleSlug:       targetRole.Slug,
+			UnreadMentions: unread,
+		}, nil
+	}
+
+	if ch == nil {
+		return WaitInboxResult{
+			Woke:           false,
+			Reason:         "no_event_hub",
+			RoleSlug:       targetRole.Slug,
+			UnreadMentions: []domain.Mention{},
+		}, nil
+	}
+
+	timer := time.NewTimer(time.Duration(timeoutSec) * time.Second)
+	defer timer.Stop()
+
+	touchSession := func() {
+		if actor.SessionID != "" {
+			_, _ = s.db.ExecContext(context.Background(),
+				`UPDATE agent_sessions SET last_seen_at = ? WHERE id = ?`,
+				formatTime(nowUTC()), actor.SessionID,
+			)
+		}
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return WaitInboxResult{}, ctx.Err()
+		case <-timer.C:
+			touchSession()
+			return WaitInboxResult{
+				Woke:           false,
+				Reason:         "timeout",
+				RoleSlug:       targetRole.Slug,
+				UnreadMentions: []domain.Mention{},
+			}, nil
+		case ev, ok := <-ch:
+			if !ok {
+				return WaitInboxResult{
+					Woke:           false,
+					Reason:         "hub_closed",
+					RoleSlug:       targetRole.Slug,
+					UnreadMentions: []domain.Mention{},
+				}, nil
+			}
+			wake := false
+			switch ev.Action {
+			case "mention.created":
+				if targetID, _ := ev.Payload["target_role_id"].(string); targetID == targetRole.ID {
+					wake = true
+				}
+			case "blackboard.posted":
+				if in.WatchBlackboard && ev.ActorRoleID != targetRole.ID {
+					wake = true
+				}
+			case "dag_node.created", "dag_node.updated", "dag_node.status_changed":
+				if in.WatchDAG && ev.ActorRoleID != targetRole.ID {
+					wake = true
+				}
+			}
+			if wake {
+				touchSession()
+				freshUnread, err := s.ListMentions(ctx, proj.ID, targetRole.ID, string(domain.MentionUnread), 20)
+				if err != nil {
+					freshUnread = []domain.Mention{}
+				}
+				evCopy := ev
+				return WaitInboxResult{
+					Woke:           true,
+					Reason:         ev.Action,
+					RoleSlug:       targetRole.Slug,
+					TriggerEvent:   &evCopy,
+					UnreadMentions: freshUnread,
+				}, nil
+			}
+		}
+	}
+}
+
+type RoleInboxCheck struct {
+	ProjectSlug    string           `json:"project_slug"`
+	RoleSlug       string           `json:"role_slug"`
+	UnreadCount    int              `json:"unread_count"`
+	HasUnread      bool             `json:"has_unread"`
+	ReadyTaskCount int              `json:"ready_task_count"`
+	Mentions       []domain.Mention `json:"mentions"`
+}
+
+func (s *Service) GetRoleInboxCheck(ctx context.Context, projectID, roleIDOrSlug string) (RoleInboxCheck, error) {
+	proj, err := s.ResolveProject(ctx, projectID)
+	if err != nil {
+		return RoleInboxCheck{}, err
+	}
+	role, err := s.GetRole(ctx, proj.ID, roleIDOrSlug)
+	if err != nil {
+		return RoleInboxCheck{}, err
+	}
+	var unreadCount, readyCount int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM mentions WHERE project_id = ? AND target_role_id = ? AND status = 'unread'`,
+		proj.ID, role.ID,
+	).Scan(&unreadCount); err != nil {
+		return RoleInboxCheck{}, err
+	}
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM dag_nodes WHERE project_id = ? AND owner_role_id = ? AND status = 'ready'`,
+		proj.ID, role.ID,
+	).Scan(&readyCount); err != nil {
+		return RoleInboxCheck{}, err
+	}
+	latest, err := s.ListMentions(ctx, proj.ID, role.ID, string(domain.MentionUnread), 5)
+	if err != nil {
+		return RoleInboxCheck{}, err
+	}
+	return RoleInboxCheck{
+		ProjectSlug:    proj.Slug,
+		RoleSlug:       role.Slug,
+		UnreadCount:    unreadCount,
+		HasUnread:      unreadCount > 0,
+		ReadyTaskCount: readyCount,
+		Mentions:       latest,
+	}, nil
 }

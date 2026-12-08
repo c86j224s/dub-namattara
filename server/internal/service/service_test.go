@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"dub-namattara/server/internal/domain"
 	"dub-namattara/server/internal/events"
@@ -296,5 +297,52 @@ func TestBlackboardMentionsAndInbox(t *testing.T) {
 	humanMentions, _ := svc.ListMentions(ctx, proj.ID, "human", "unread", 10)
 	if len(humanMentions) != 1 {
 		t.Fatalf("expected 1 reply mention to human, got %d", len(humanMentions))
+	}
+}
+
+func TestWaitForInboxEvents(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := newTestService(t)
+
+	proj, _, _ := svc.CreateProject(ctx, service.CreateProjectInput{Slug: "wait-proj", Name: "Wait Project"})
+	_, _ = svc.UpsertRole(ctx, service.UpsertRoleInput{ProjectID: proj.ID, Slug: "backend", Name: "Backend"})
+	_, _ = svc.UpsertRole(ctx, service.UpsertRoleInput{ProjectID: proj.ID, Slug: "architect", Name: "Architect"})
+	_, _, sessBE, _ := svc.AttachSession(ctx, service.AttachSessionInput{Project: proj.ID, Role: "backend", ClientType: "codex"})
+	_, _, sessArch, _ := svc.AttachSession(ctx, service.AttachSessionInput{Project: proj.ID, Role: "architect", ClientType: "claude-code"})
+
+	// 1. Timeout when nothing happens
+	resTimeout, err := svc.WaitForInboxEvents(ctx, service.WaitInboxInput{
+		ProjectID: proj.ID, TimeoutSeconds: 1, WatchBlackboard: true, WatchDAG: true, ActorSessionID: sessBE.ID,
+	})
+	if err != nil || resTimeout.Woke || resTimeout.Reason != "timeout" {
+		t.Fatalf("expected timeout, got %+v err=%v", resTimeout, err)
+	}
+
+	// 2. Wake immediately when another role sends a mention while waiting
+	go func() {
+		time.Sleep(80 * time.Millisecond)
+		_ = svc.SendMention(context.Background(), service.SendMentionInput{
+			ProjectID: proj.ID, TargetRole: "backend", Message: "Please check schema", ActorSessionID: sessArch.ID,
+		})
+	}()
+	resWake, err := svc.WaitForInboxEvents(ctx, service.WaitInboxInput{
+		ProjectID: proj.ID, TimeoutSeconds: 5, WatchBlackboard: true, WatchDAG: true, ActorSessionID: sessBE.ID,
+	})
+	if err != nil || !resWake.Woke || len(resWake.UnreadMentions) != 1 {
+		t.Fatalf("expected wake with 1 unread mention, got %+v err=%v", resWake, err)
+	}
+
+	// 3. Immediate return if unread mentions already exist
+	resImmediate, err := svc.WaitForInboxEvents(ctx, service.WaitInboxInput{
+		ProjectID: proj.ID, TimeoutSeconds: 5, ActorSessionID: sessBE.ID,
+	})
+	if err != nil || !resImmediate.Woke || resImmediate.Reason != "unread_mentions" {
+		t.Fatalf("expected immediate unread_mentions wake, got %+v err=%v", resImmediate, err)
+	}
+
+	// 4. RoleInboxCheck reports unread_count=1
+	chk, err := svc.GetRoleInboxCheck(ctx, proj.ID, "backend")
+	if err != nil || chk.UnreadCount != 1 || !chk.HasUnread {
+		t.Fatalf("expected unread_count=1, got %+v err=%v", chk, err)
 	}
 }
