@@ -79,11 +79,27 @@ func main() {
 	_ = srv.Shutdown(ctx)
 }
 
+func setNoStoreHeaders(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+	w.Header().Set("Pragma", "no-cache")
+	w.Header().Set("Expires", "0")
+}
+
+func isNoStoreAsset(cleanPath string) bool {
+	switch cleanPath {
+	case "", ".", "index.html", "flutter_bootstrap.js", "flutter_service_worker.js", "main.dart.js", "version.json", "manifest.json":
+		return true
+	default:
+		return false
+	}
+}
+
 func spaHandler(webDir string) http.Handler {
 	indexPath := filepath.Join(webDir, "index.html")
 	fileServer := http.FileServer(http.Dir(webDir))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, err := os.Stat(indexPath); err != nil {
+			setNoStoreHeaders(w)
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`<!doctype html><html><body style="font-family:sans-serif;padding:2rem;background:#0f172a;color:#e2e8f0">
@@ -97,13 +113,20 @@ func spaHandler(webDir string) http.Handler {
 		clean := strings.TrimPrefix(filepath.Clean(r.URL.Path), "/")
 		candidate := filepath.Join(webDir, clean)
 		if clean == "" || clean == "." {
+			setNoStoreHeaders(w)
 			http.ServeFile(w, r, indexPath)
 			return
 		}
 		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			if isNoStoreAsset(clean) {
+				setNoStoreHeaders(w)
+			} else {
+				w.Header().Set("Cache-Control", "no-cache")
+			}
 			fileServer.ServeHTTP(w, r)
 			return
 		}
+		setNoStoreHeaders(w)
 		http.ServeFile(w, r, indexPath)
 	})
 }

@@ -38,10 +38,11 @@ class _DagViewState extends ConsumerState<DagView> {
     final dagAsync = ref.watch(dagProvider);
     final roles = ref.watch(rolesProvider).asData?.value ?? [];
     final allNodes = dagAsync.asData?.value.nodes ?? const <DAGNode>[];
-    final inProgressCount = allNodes.where((n) => n.status == 'in_progress').length;
-    final readyCount = allNodes.where((n) => n.status == 'ready').length;
-    final blockedCount = allNodes.where((n) => n.status == 'blocked').length;
-    final doneCount = allNodes.where((n) => n.status == 'done').length;
+    final taskNodes = allNodes.where((n) => n.kind != 'goal');
+    final inProgressCount = taskNodes.where((n) => n.status == 'in_progress').length;
+    final readyCount = taskNodes.where((n) => n.status == 'ready').length;
+    final blockedCount = taskNodes.where((n) => n.status == 'blocked').length;
+    final doneCount = taskNodes.where((n) => n.status == 'done').length;
 
     return Column(
       children: [
@@ -542,7 +543,7 @@ class _DagSwimlanesView extends StatelessWidget {
   }
 }
 
-class _LaneGraphCanvas extends StatelessWidget {
+class _LaneGraphCanvas extends StatefulWidget {
   final List<DAGNode> tasks;
   final List<DAGEdge> edges;
   final String? selectedId;
@@ -555,18 +556,78 @@ class _LaneGraphCanvas extends StatelessWidget {
     required this.onSelect,
   });
 
+  @override
+  State<_LaneGraphCanvas> createState() => _LaneGraphCanvasState();
+}
+
+class _LaneGraphCanvasState extends State<_LaneGraphCanvas> with SingleTickerProviderStateMixin {
   static const double _cardW = 228.0;
   static const double _cardH = 98.0;
-  static const double _colStep = 276.0;
-  static const double _rowStep = 122.0;
-  static const double _pad = 20.0;
+  static const double _colGap = 72.0;
+  static const double _colStep = _cardW + _colGap;
+  static const double _rowGap = 44.0;
+  static const double _rowStep = _cardH + _rowGap;
+  static const double _padLeft = 28.0;
+  static const double _padRight = 28.0;
+  static const double _padTop = 36.0;
+  static const double _padBottom = 36.0;
+
+  AnimationController? _dotCtrl;
+
+  bool _hasActiveDependencyEdges() {
+    final nodeById = {for (final t in widget.tasks) t.id: t};
+    for (final e in widget.edges) {
+      final endId = e.relation == 'depends_on' ? e.fromNodeId : e.toNodeId;
+      if (nodeById[endId]?.status == 'in_progress') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void _syncDotAnimation() {
+    final active = _hasActiveDependencyEdges();
+    if (active && _dotCtrl == null) {
+      _dotCtrl = AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 900),
+      )..repeat();
+    } else if (!active && _dotCtrl != null) {
+      _dotCtrl!.dispose();
+      _dotCtrl = null;
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _syncDotAnimation();
+  }
+
+  @override
+  void didUpdateWidget(covariant _LaneGraphCanvas oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncDotAnimation();
+  }
+
+  @override
+  void dispose() {
+    _dotCtrl?.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final layout = _computeLayers(tasks, edges);
+    final layout = _computeLayers(widget.tasks, widget.edges);
     final positions = layout.positions;
-    final width = math.max(580.0, layout.cols * _colStep + _pad * 2);
-    final height = math.max(140.0, layout.rows * _rowStep + _pad * 2 - 18.0);
+    final width = math.max(
+      580.0,
+      _padLeft + layout.cols * _cardW + math.max(0, layout.cols - 1) * _colGap + _padRight,
+    );
+    final height = math.max(
+      170.0,
+      _padTop + layout.rows * _cardH + math.max(0, layout.rows - 1) * _rowGap + _padBottom,
+    );
 
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
@@ -580,22 +641,30 @@ class _LaneGraphCanvas extends StatelessWidget {
               CustomPaint(
                 size: Size(width, height),
                 painter: _LaneEdgePainter(
-                  edges: edges,
+                  tasks: widget.tasks,
+                  edges: widget.edges,
                   positions: positions,
+                  gridCoords: layout.gridCoords,
+                  rows: layout.rows,
                   cardW: _cardW,
                   cardH: _cardH,
+                  colGap: _colGap,
+                  rowGap: _rowGap,
+                  padTop: _padTop,
+                  padBottom: _padBottom,
+                  dotAnimation: _dotCtrl,
                 ),
               ),
-              for (final n in tasks)
+              for (final n in widget.tasks)
                 Positioned(
-                  left: positions[n.id]?.dx ?? _pad,
-                  top: positions[n.id]?.dy ?? _pad,
+                  left: positions[n.id]?.dx ?? _padLeft,
+                  top: positions[n.id]?.dy ?? _padTop,
                   child: GestureDetector(
-                    onTap: () => onSelect(n.id),
+                    onTap: () => widget.onSelect(n.id),
                     child: _AnimatedDashedBorder(
                       active: n.status == 'in_progress',
-                      color: n.id == selectedId ? AppTheme.accent : AppTheme.dagStatusColor(n.status),
-                      selected: n.id == selectedId,
+                      color: n.id == widget.selectedId ? AppTheme.accent : AppTheme.dagStatusColor(n.status),
+                      selected: n.id == widget.selectedId,
                       borderRadius: 12,
                       child: Container(
                         width: _cardW,
@@ -618,13 +687,13 @@ class _LaneGraphCanvas extends StatelessWidget {
                           border: n.status == 'in_progress'
                               ? null
                               : Border.all(
-                                  color: n.id == selectedId
+                                  color: n.id == widget.selectedId
                                       ? AppTheme.accent
                                       : AppTheme.dagStatusColor(n.status).withValues(alpha: 0.65),
-                                  width: n.id == selectedId ? 2.4 : 1.2,
+                                  width: n.id == widget.selectedId ? 2.4 : 1.2,
                                 ),
                           boxShadow: [
-                            if (n.id == selectedId)
+                            if (n.id == widget.selectedId)
                               BoxShadow(
                                 color: AppTheme.accent.withValues(alpha: 0.25),
                                 blurRadius: 16,
@@ -691,7 +760,12 @@ class _LaneGraphCanvas extends StatelessWidget {
     );
   }
 
-  ({Map<String, Offset> positions, int cols, int rows}) _computeLayers(List<DAGNode> nodes, List<DAGEdge> edges) {
+  ({
+    Map<String, Offset> positions,
+    Map<String, ({int col, int row})> gridCoords,
+    int cols,
+    int rows,
+  }) _computeLayers(List<DAGNode> nodes, List<DAGEdge> edges) {
     final depth = <String, int>{for (final n in nodes) n.id: 0};
     for (var i = 0; i < nodes.length; i++) {
       for (final e in edges) {
@@ -709,74 +783,361 @@ class _LaneGraphCanvas extends StatelessWidget {
       byLayer.putIfAbsent(depth[n.id] ?? 0, () => []).add(n);
     }
     final result = <String, Offset>{};
+    final gridCoords = <String, ({int col, int row})>{};
     final layers = byLayer.keys.toList()..sort();
     int maxRow = 1;
     for (final l in layers) {
       final row = byLayer[l]!;
       maxRow = math.max(maxRow, row.length);
       for (var i = 0; i < row.length; i++) {
-        result[row[i].id] = Offset(_pad + l * _colStep, _pad + i * _rowStep);
+        result[row[i].id] = Offset(_padLeft + l * _colStep, _padTop + i * _rowStep);
+        gridCoords[row[i].id] = (col: l, row: i);
       }
     }
     final maxCol = layers.isEmpty ? 1 : (layers.last + 1);
-    return (positions: result, cols: maxCol, rows: maxRow);
+    return (positions: result, gridCoords: gridCoords, cols: maxCol, rows: maxRow);
   }
 }
 
 class _LaneEdgePainter extends CustomPainter {
+  final List<DAGNode> tasks;
   final List<DAGEdge> edges;
   final Map<String, Offset> positions;
+  final Map<String, ({int col, int row})> gridCoords;
+  final int rows;
   final double cardW;
   final double cardH;
+  final double colGap;
+  final double rowGap;
+  final double padTop;
+  final double padBottom;
+  final Animation<double>? dotAnimation;
 
   _LaneEdgePainter({
+    required this.tasks,
     required this.edges,
     required this.positions,
+    required this.gridCoords,
+    required this.rows,
     required this.cardW,
     required this.cardH,
-  });
+    required this.colGap,
+    required this.rowGap,
+    required this.padTop,
+    required this.padBottom,
+    this.dotAnimation,
+  }) : super(repaint: dotAnimation);
 
-  @override
-  void paint(Canvas canvas, Size size) {
+  double _slotOffset(int slot, double step, double maxAbs) {
+    if (slot == 0) return 0.0;
+    final mag = ((slot + 1) ~/ 2) * step;
+    final signed = slot.isOdd ? mag : -mag;
+    return signed.clamp(-maxAbs, maxAbs);
+  }
+
+  double _distributePortY(double cardTop, int index, int total) {
+    if (total <= 1) return cardTop + cardH * 0.5;
+    const margin = 20.0;
+    final usable = cardH - margin * 2;
+    return cardTop + margin + (usable * index) / (total - 1);
+  }
+
+  Path _buildRoundedPolylinePath(List<Offset> points, {double radius = 12.0}) {
+    final path = Path();
+    if (points.isEmpty) return path;
+    if (points.length == 1) {
+      path.moveTo(points.first.dx, points.first.dy);
+      return path;
+    }
+
+    // Deduplicate consecutive near-identical points
+    final clean = <Offset>[points.first];
+    for (var i = 1; i < points.length; i++) {
+      if ((points[i] - clean.last).distance > 0.5) {
+        clean.add(points[i]);
+      }
+    }
+    if (clean.length == 1) {
+      path.moveTo(clean.first.dx, clean.first.dy);
+      return path;
+    }
+
+    path.moveTo(clean.first.dx, clean.first.dy);
+    for (var i = 1; i < clean.length - 1; i++) {
+      final prev = clean[i - 1];
+      final curr = clean[i];
+      final next = clean[i + 1];
+
+      final v1 = prev - curr;
+      final v2 = next - curr;
+      final d1 = v1.distance;
+      final d2 = v2.distance;
+      if (d1 < 0.5 || d2 < 0.5) continue;
+
+      final u1 = v1 / d1;
+      final u2 = v2 / d2;
+      // Skip collinear points
+      if ((u1.dx + u2.dx).abs() < 0.01 && (u1.dy + u2.dy).abs() < 0.01) {
+        continue;
+      }
+
+      final r = math.min(radius, math.min(d1, d2) * 0.45);
+      final pIn = curr + u1 * r;
+      final pOut = curr + u2 * r;
+      path.lineTo(pIn.dx, pIn.dy);
+      path.quadraticBezierTo(curr.dx, curr.dy, pOut.dx, pOut.dy);
+    }
+    path.lineTo(clean.last.dx, clean.last.dy);
+    return path;
+  }
+
+  void _drawArrowHead(Canvas canvas, Offset tip, Color color) {
+    const len = 8.0;
+    const halfH = 4.2;
+    final arrow = Path()
+      ..moveTo(tip.dx, tip.dy)
+      ..lineTo(tip.dx - len, tip.dy - halfH)
+      ..lineTo(tip.dx - len, tip.dy + halfH)
+      ..close();
+    canvas.drawPath(
+      arrow,
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.fill,
+    );
+  }
+
+  void _drawFlowingDots(Canvas canvas, Path path) {
+    const dotSpacing = 11.0;
+    final shift = (dotAnimation?.value ?? 0.0) * dotSpacing;
     final glowPaint = Paint()
-      ..color = AppTheme.accent.withValues(alpha: 0.18)
-      ..strokeWidth = 5.0
-      ..style = PaintingStyle.stroke;
+      ..color = AppTheme.amber.withValues(alpha: 0.28)
+      ..style = PaintingStyle.fill;
+    final corePaint = Paint()
+      ..color = const Color(0xFFFBBF24)
+      ..style = PaintingStyle.fill;
 
-    final paint = Paint()
-      ..color = AppTheme.cyan.withValues(alpha: 0.55)
-      ..strokeWidth = 1.8
-      ..style = PaintingStyle.stroke;
-
-    for (final e in edges) {
-      final fromPos = positions[e.fromNodeId];
-      final toPos = positions[e.toNodeId];
-      if (fromPos == null || toPos == null) continue;
-
-      // For depends_on: fromNode depends on toNode -> draw left-to-right from prerequisite (toNode) to dependent (fromNode)
-      final startPos = e.relation == 'depends_on' ? toPos : fromPos;
-      final endPos = e.relation == 'depends_on' ? fromPos : toPos;
-
-      final p1 = Offset(startPos.dx + cardW, startPos.dy + cardH / 2);
-      final p2 = Offset(endPos.dx, endPos.dy + cardH / 2);
-      final dx = (p2.dx - p1.dx).abs() * 0.45;
-      final path = Path()
-        ..moveTo(p1.dx, p1.dy)
-        ..cubicTo(p1.dx + dx, p1.dy, p2.dx - dx, p2.dy, p2.dx, p2.dy);
-      canvas.drawPath(path, glowPaint);
-      canvas.drawPath(path, paint);
-
-      final angle = math.atan2(p2.dy - p1.dy, p2.dx - p1.dx);
-      final arrowTip = p2;
-      final a1 = arrowTip - Offset(math.cos(angle - 0.45) * 9, math.sin(angle - 0.45) * 9);
-      final a2 = arrowTip - Offset(math.cos(angle + 0.45) * 9, math.sin(angle + 0.45) * 9);
-      canvas.drawLine(arrowTip, a1, paint);
-      canvas.drawLine(arrowTip, a2, paint);
+    for (final metric in path.computeMetrics()) {
+      final total = metric.length;
+      for (double d = shift; d <= total - 4.0; d += dotSpacing) {
+        final tan = metric.getTangentForOffset(d);
+        if (tan == null) continue;
+        canvas.drawCircle(tan.position, 4.4, glowPaint);
+        canvas.drawCircle(tan.position, 2.2, corePaint);
+      }
     }
   }
 
   @override
-  bool shouldRepaint(covariant _LaneEdgePainter oldDelegate) => true;
+  void paint(Canvas canvas, Size size) {
+    final nodeById = {for (final t in tasks) t.id: t};
+    final cardRects = [
+      for (final pos in positions.values) Rect.fromLTWH(pos.dx, pos.dy, cardW, cardH).inflate(8.0),
+    ];
+
+    bool horizontalClear(double x1, double x2, double y) {
+      final minX = math.min(x1, x2) + 2.0;
+      final maxX = math.max(x1, x2) - 2.0;
+      for (final rect in cardRects) {
+        if (rect.left < maxX && rect.right > minX && y >= rect.top && y <= rect.bottom) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    // Build candidate corridors in top/inter-row/bottom whitespace
+    final corridors = <double>[
+      padTop * 0.5,
+      for (var r = 0; r < rows - 1; r++) padTop + r * (cardH + rowGap) + cardH + rowGap * 0.5,
+      padTop + math.max(0, rows - 1) * (cardH + rowGap) + cardH + padBottom * 0.5,
+    ];
+
+    // Collect valid directed edges
+    final directed = <({
+      DAGEdge edge,
+      String startId,
+      String endId,
+      Offset startPos,
+      Offset endPos,
+      int startCol,
+      int endCol,
+      bool isActiveDep,
+    })>[];
+    for (final e in edges) {
+      final startId = e.relation == 'depends_on' ? e.toNodeId : e.fromNodeId;
+      final endId = e.relation == 'depends_on' ? e.fromNodeId : e.toNodeId;
+      final startPos = positions[startId];
+      final endPos = positions[endId];
+      final startCoord = gridCoords[startId];
+      final endCoord = gridCoords[endId];
+      if (startPos == null || endPos == null || startCoord == null || endCoord == null) continue;
+      directed.add((
+        edge: e,
+        startId: startId,
+        endId: endId,
+        startPos: startPos,
+        endPos: endPos,
+        startCol: startCoord.col,
+        endCol: endCoord.col,
+        isActiveDep: nodeById[endId]?.status == 'in_progress',
+      ));
+    }
+
+    // Distribute outgoing and incoming port Y positions cleanly
+    final outGroups = <String, List<int>>{};
+    final inGroups = <String, List<int>>{};
+    for (var i = 0; i < directed.length; i++) {
+      outGroups.putIfAbsent(directed[i].startId, () => []).add(i);
+      inGroups.putIfAbsent(directed[i].endId, () => []).add(i);
+    }
+    for (final list in outGroups.values) {
+      list.sort((a, b) => directed[a].endPos.dy.compareTo(directed[b].endPos.dy));
+    }
+    for (final list in inGroups.values) {
+      list.sort((a, b) => directed[a].startPos.dy.compareTo(directed[b].startPos.dy));
+    }
+
+    final outPortIndex = <int, (int, int)>{};
+    for (final list in outGroups.values) {
+      for (var k = 0; k < list.length; k++) {
+        outPortIndex[list[k]] = (k, list.length);
+      }
+    }
+    final inPortIndex = <int, (int, int)>{};
+    for (final list in inGroups.values) {
+      for (var k = 0; k < list.length; k++) {
+        inPortIndex[list[k]] = (k, list.length);
+      }
+    }
+
+    final gutterSlots = <int, int>{};
+    final corridorSlots = <int, int>{};
+
+    final normalEdges = <({Path path, Offset p1, Offset p2})>[];
+    final activeEdges = <({Path path, Offset p1, Offset p2})>[];
+
+    for (var i = 0; i < directed.length; i++) {
+      final d = directed[i];
+      final (outIdx, outTotal) = outPortIndex[i]!;
+      final (inIdx, inTotal) = inPortIndex[i]!;
+
+      final startY = _distributePortY(d.startPos.dy, outIdx, outTotal);
+      final endY = _distributePortY(d.endPos.dy, inIdx, inTotal);
+      final p1 = Offset(d.startPos.dx + cardW, startY);
+      final p2 = Offset(d.endPos.dx, endY);
+
+      final waypoints = <Offset>[p1];
+      if (d.endCol == d.startCol + 1) {
+        if ((startY - endY).abs() >= 1.5) {
+          final slot = gutterSlots[d.startCol] ?? 0;
+          gutterSlots[d.startCol] = slot + 1;
+          final minX = d.startPos.dx + cardW + 16.0;
+          final maxX = d.endPos.dx - 16.0;
+          final midX = ((p1.dx + p2.dx) * 0.5 + _slotOffset(slot, 7.0, 18.0)).clamp(minX, maxX);
+          waypoints.addAll([Offset(midX, startY), Offset(midX, endY)]);
+        }
+      } else if (d.endCol > d.startCol + 1 && (startY - endY).abs() < 1.5 && horizontalClear(p1.dx, p2.dx, startY)) {
+        // Straight horizontal corridor clear of intermediate cards
+      } else {
+        // Route strictly through open vertical gutters + horizontal row corridors (never touching cards)
+        final exitSlot = gutterSlots[d.startCol] ?? 0;
+        gutterSlots[d.startCol] = exitSlot + 1;
+        final exitMin = d.startPos.dx + cardW + 16.0;
+        final exitMax = d.startPos.dx + cardW + colGap - 16.0;
+        final exitX = ((exitMin + exitMax) * 0.5 + _slotOffset(exitSlot, 7.0, 16.0)).clamp(exitMin, exitMax);
+
+        final entryKey = d.endCol - 1;
+        final entrySlot = gutterSlots[entryKey] ?? 0;
+        gutterSlots[entryKey] = entrySlot + 1;
+        final entryMin = math.max(10.0, d.endPos.dx - colGap + 16.0);
+        final entryMax = math.max(entryMin, d.endPos.dx - 16.0);
+        final entryX = ((entryMin + entryMax) * 0.5 + _slotOffset(entrySlot, 7.0, 16.0)).clamp(entryMin, entryMax);
+
+        // Pick closest horizontal corridor
+        final targetMidY = (startY + endY) * 0.5;
+        var bestCorridorIdx = 0;
+        var bestDist = double.infinity;
+        for (var cIdx = 0; cIdx < corridors.length; cIdx++) {
+          final dist = (corridors[cIdx] - targetMidY).abs();
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestCorridorIdx = cIdx;
+          }
+        }
+        final cSlot = corridorSlots[bestCorridorIdx] ?? 0;
+        corridorSlots[bestCorridorIdx] = cSlot + 1;
+        final corridorY = corridors[bestCorridorIdx] + _slotOffset(cSlot, 6.0, 11.0);
+
+        waypoints.addAll([
+          Offset(exitX, startY),
+          Offset(exitX, corridorY),
+          Offset(entryX, corridorY),
+          Offset(entryX, endY),
+        ]);
+      }
+      waypoints.add(p2);
+
+      final path = _buildRoundedPolylinePath(waypoints);
+      if (d.isActiveDep) {
+        activeEdges.add((path: path, p1: p1, p2: p2));
+      } else {
+        normalEdges.add((path: path, p1: p1, p2: p2));
+      }
+    }
+
+    // Pass 1: Normal edges
+    final glowPaint = Paint()
+      ..color = AppTheme.accent.withValues(alpha: 0.14)
+      ..strokeWidth = 4.5
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..style = PaintingStyle.stroke;
+
+    final linePaint = Paint()
+      ..color = AppTheme.cyan.withValues(alpha: 0.52)
+      ..strokeWidth = 1.7
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..style = PaintingStyle.stroke;
+
+    final portPaint = Paint()
+      ..color = AppTheme.cyan.withValues(alpha: 0.78)
+      ..style = PaintingStyle.fill;
+
+    for (final item in normalEdges) {
+      canvas.drawPath(item.path, glowPaint);
+      canvas.drawPath(item.path, linePaint);
+      canvas.drawCircle(item.p1, 2.5, portPaint);
+      _drawArrowHead(canvas, item.p2, AppTheme.cyan.withValues(alpha: 0.85));
+    }
+
+    // Pass 2: Active in_progress dependency edges (animated circular dots)
+    final activeGuidePaint = Paint()
+      ..color = AppTheme.amber.withValues(alpha: 0.18)
+      ..strokeWidth = 1.6
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..style = PaintingStyle.stroke;
+
+    final activePortPaint = Paint()
+      ..color = AppTheme.amber
+      ..style = PaintingStyle.fill;
+
+    for (final item in activeEdges) {
+      canvas.drawPath(item.path, activeGuidePaint);
+      _drawFlowingDots(canvas, item.path);
+      canvas.drawCircle(item.p1, 3.0, activePortPaint);
+      _drawArrowHead(canvas, item.p2, AppTheme.amber);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _LaneEdgePainter oldDelegate) =>
+      oldDelegate.edges != edges ||
+      oldDelegate.tasks != tasks ||
+      oldDelegate.positions != positions ||
+      oldDelegate.dotAnimation != dotAnimation;
 }
 
 class _DagKanbanBoard extends StatelessWidget {
@@ -803,7 +1164,7 @@ class _DagKanbanBoard extends StatelessWidget {
           Builder(
             builder: (context) {
               final colColor = AppTheme.dagStatusColor(col);
-              final colNodes = nodes.where((x) => x.status == col).toList();
+              final colNodes = nodes.where((x) => x.kind != 'goal' && x.status == col).toList();
               return Container(
                 width: 266,
                 margin: const EdgeInsets.only(right: 12),

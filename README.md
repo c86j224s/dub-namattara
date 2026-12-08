@@ -13,6 +13,13 @@
 
 ## 빠른 시작
 
+### 한 번에 빌드·실행 (권장)
+```bash
+make run       # Flutter Web + Go 서버 빌드 후 :8787 실행
+make pull-run  # git pull 후 즉시 재빌드·실행
+make build     # 실행 없이 웹 + 서버 바이너리만 빌드
+```
+
 ### 1. Flutter Web 빌드
 ```bash
 cd app

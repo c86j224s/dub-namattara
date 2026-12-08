@@ -69,7 +69,7 @@ class _AppShellState extends ConsumerState<AppShell> {
     final roles = ref.watch(rolesProvider).asData?.value ?? const <Role>[];
     final activeSessions = roles.fold<int>(0, (sum, r) => sum + r.sessions.length);
     final dagNodes = ref.watch(dagProvider).asData?.value.nodes ?? const <DAGNode>[];
-    final activeTasks = dagNodes.where((n) => n.status == 'in_progress' || n.status == 'ready').length;
+    final activeTasks = dagNodes.where((n) => n.kind != 'goal' && (n.status == 'in_progress' || n.status == 'ready')).length;
 
     ref.listen<AsyncValue<List<Project>>>(projectsProvider, (_, next) {
       final list = next.asData?.value;
