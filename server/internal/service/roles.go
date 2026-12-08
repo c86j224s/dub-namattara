@@ -179,12 +179,14 @@ func (s *Service) ListRoles(ctx context.Context, projectID string) ([]domain.Rol
 }
 
 type AttachSessionInput struct {
-	Project      string
-	Role         string
-	MCPSessionID string
-	ClientType   string
-	ClientLabel  string
-	AutoCreate   bool
+	Project         string
+	Role            string
+	MCPSessionID    string
+	ClientType      string
+	ClientLabel     string
+	Model           string
+	ReasoningEffort string
+	AutoCreate      bool
 }
 
 func (s *Service) AttachSession(ctx context.Context, in AttachSessionInput) (domain.Project, domain.Role, domain.AgentSession, error) {
@@ -223,23 +225,27 @@ func (s *Service) AttachSession(ctx context.Context, in AttachSessionInput) (dom
 		label = string(cType)
 	}
 	sess := domain.AgentSession{
-		ID:           newID(),
-		ProjectID:    proj.ID,
-		RoleID:       role.ID,
-		RoleSlug:     role.Slug,
-		MCPSessionID: in.MCPSessionID,
-		ClientType:   cType,
-		ClientLabel:  label,
-		Status:       domain.SessionActive,
-		AttachedAt:   now,
-		LastSeenAt:   now,
+		ID:              newID(),
+		ProjectID:       proj.ID,
+		RoleID:          role.ID,
+		RoleSlug:        role.Slug,
+		MCPSessionID:    in.MCPSessionID,
+		ClientType:      cType,
+		ClientLabel:     label,
+		Model:           strings.TrimSpace(in.Model),
+		ReasoningEffort: strings.TrimSpace(in.ReasoningEffort),
+		LastTool:        "role_attach",
+		LastActionAt:    &now,
+		Status:          domain.SessionActive,
+		AttachedAt:      now,
+		LastSeenAt:      now,
 	}
 
 	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO agent_sessions (id, project_id, role_id, mcp_session_id, client_type, client_label, status, attached_at, last_seen_at)
-		 VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+		`INSERT INTO agent_sessions (id, project_id, role_id, mcp_session_id, client_type, client_label, model, reasoning_effort, last_tool, last_action_at, status, attached_at, last_seen_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
 		sess.ID, sess.ProjectID, sess.RoleID, sess.MCPSessionID, string(sess.ClientType), sess.ClientLabel,
-		formatTime(now), formatTime(now),
+		sess.Model, sess.ReasoningEffort, sess.LastTool, formatTime(now), formatTime(now), formatTime(now),
 	)
 	if err != nil {
 		return domain.Project{}, domain.Role{}, domain.AgentSession{}, err
@@ -256,13 +262,17 @@ func (s *Service) AttachSession(ctx context.Context, in AttachSessionInput) (dom
 func (s *Service) DetachSession(ctx context.Context, sessionID string) (domain.AgentSession, error) {
 	var sess domain.AgentSession
 	var aa, ls string
-	var da sql.NullString
+	var da, la sql.NullString
 	var cType, status string
 	err := s.db.QueryRowContext(ctx,
-		`SELECT a.id, a.project_id, a.role_id, r.slug, a.mcp_session_id, a.client_type, a.client_label, a.status, a.attached_at, a.last_seen_at, a.detached_at
+		`SELECT a.id, a.project_id, a.role_id, r.slug, a.mcp_session_id, a.client_type, a.client_label,
+		        a.model, a.reasoning_effort, a.last_tool, a.last_action_at,
+		        a.status, a.attached_at, a.last_seen_at, a.detached_at
 		 FROM agent_sessions a JOIN roles r ON r.id = a.role_id WHERE a.id = ?`,
 		sessionID,
-	).Scan(&sess.ID, &sess.ProjectID, &sess.RoleID, &sess.RoleSlug, &sess.MCPSessionID, &cType, &sess.ClientLabel, &status, &aa, &ls, &da)
+	).Scan(&sess.ID, &sess.ProjectID, &sess.RoleID, &sess.RoleSlug, &sess.MCPSessionID, &cType, &sess.ClientLabel,
+		&sess.Model, &sess.ReasoningEffort, &sess.LastTool, &la,
+		&status, &aa, &ls, &da)
 	if err == sql.ErrNoRows {
 		return domain.AgentSession{}, fmt.Errorf("%w: session %s", domain.ErrNotFound, sessionID)
 	}
@@ -282,6 +292,7 @@ func (s *Service) DetachSession(ctx context.Context, sessionID string) (domain.A
 	sess.Status = domain.SessionDetached
 	sess.AttachedAt = parseTime(aa)
 	sess.LastSeenAt = parseTime(ls)
+	sess.LastActionAt = parseNullTimePtr(la)
 	sess.DetachedAt = &now
 
 	s.recordActivity(ctx, sess.ProjectID, Actor{RoleID: sess.RoleID, RoleSlug: sess.RoleSlug, SessionID: sess.ID, ClientType: sess.ClientType},
@@ -292,7 +303,9 @@ func (s *Service) DetachSession(ctx context.Context, sessionID string) (domain.A
 }
 
 func (s *Service) ListSessions(ctx context.Context, projectID, roleID string, activeOnly bool) ([]domain.AgentSession, error) {
-	q := `SELECT a.id, a.project_id, a.role_id, r.slug, a.mcp_session_id, a.client_type, a.client_label, a.status, a.attached_at, a.last_seen_at, a.detached_at
+	q := `SELECT a.id, a.project_id, a.role_id, r.slug, a.mcp_session_id, a.client_type, a.client_label,
+	             a.model, a.reasoning_effort, a.last_tool, a.last_action_at,
+	             a.status, a.attached_at, a.last_seen_at, a.detached_at
 	      FROM agent_sessions a JOIN roles r ON r.id = a.role_id WHERE a.project_id = ?`
 	args := []any{projectID}
 	if roleID != "" {
@@ -314,18 +327,18 @@ func (s *Service) ListSessions(ctx context.Context, projectID, roleID string, ac
 	for rows.Next() {
 		var sess domain.AgentSession
 		var cType, status, aa, ls string
-		var da sql.NullString
-		if err := rows.Scan(&sess.ID, &sess.ProjectID, &sess.RoleID, &sess.RoleSlug, &sess.MCPSessionID, &cType, &sess.ClientLabel, &status, &aa, &ls, &da); err != nil {
+		var da, la sql.NullString
+		if err := rows.Scan(&sess.ID, &sess.ProjectID, &sess.RoleID, &sess.RoleSlug, &sess.MCPSessionID, &cType, &sess.ClientLabel,
+			&sess.Model, &sess.ReasoningEffort, &sess.LastTool, &la,
+			&status, &aa, &ls, &da); err != nil {
 			return nil, err
 		}
 		sess.ClientType = domain.ClientType(cType)
 		sess.Status = domain.SessionStatus(status)
 		sess.AttachedAt = parseTime(aa)
 		sess.LastSeenAt = parseTime(ls)
-		if da.Valid && da.String != "" {
-			t := parseTime(da.String)
-			sess.DetachedAt = &t
-		}
+		sess.LastActionAt = parseNullTimePtr(la)
+		sess.DetachedAt = parseNullTimePtr(da)
 		out = append(out, sess)
 	}
 	return out, rows.Err()
@@ -334,11 +347,16 @@ func (s *Service) ListSessions(ctx context.Context, projectID, roleID string, ac
 func (s *Service) CheckSessionActive(ctx context.Context, sessionID string) (domain.AgentSession, error) {
 	var sess domain.AgentSession
 	var cType, status, aa, ls string
+	var la sql.NullString
 	err := s.db.QueryRowContext(ctx,
-		`SELECT a.id, a.project_id, a.role_id, r.slug, a.mcp_session_id, a.client_type, a.client_label, a.status, a.attached_at, a.last_seen_at
+		`SELECT a.id, a.project_id, a.role_id, r.slug, a.mcp_session_id, a.client_type, a.client_label,
+		        a.model, a.reasoning_effort, a.last_tool, a.last_action_at,
+		        a.status, a.attached_at, a.last_seen_at
 		 FROM agent_sessions a JOIN roles r ON r.id = a.role_id WHERE a.id = ?`,
 		sessionID,
-	).Scan(&sess.ID, &sess.ProjectID, &sess.RoleID, &sess.RoleSlug, &sess.MCPSessionID, &cType, &sess.ClientLabel, &status, &aa, &ls)
+	).Scan(&sess.ID, &sess.ProjectID, &sess.RoleID, &sess.RoleSlug, &sess.MCPSessionID, &cType, &sess.ClientLabel,
+		&sess.Model, &sess.ReasoningEffort, &sess.LastTool, &la,
+		&status, &aa, &ls)
 	if err == sql.ErrNoRows {
 		return domain.AgentSession{}, fmt.Errorf("%w: session %s", domain.ErrNotFound, sessionID)
 	}
@@ -349,10 +367,37 @@ func (s *Service) CheckSessionActive(ctx context.Context, sessionID string) (dom
 	sess.Status = domain.SessionStatus(status)
 	sess.AttachedAt = parseTime(aa)
 	sess.LastSeenAt = parseTime(ls)
+	sess.LastActionAt = parseNullTimePtr(la)
 	if sess.Status != domain.SessionActive {
 		return sess, domain.ErrSessionDetached
 	}
 	return sess, nil
+}
+
+func (s *Service) RecordSessionToolCall(ctx context.Context, projectID, sessionID, toolName string) {
+	if strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	now := nowUTC()
+	nowStr := formatTime(now)
+	tool := strings.TrimSpace(toolName)
+	_, _ = s.db.ExecContext(ctx,
+		`UPDATE agent_sessions
+		 SET last_seen_at = ?, last_tool = CASE WHEN ? != '' THEN ? ELSE last_tool END, last_action_at = ?
+		 WHERE id = ?`,
+		nowStr, tool, tool, nowStr, sessionID,
+	)
+	if s.hub != nil && strings.TrimSpace(projectID) != "" {
+		s.hub.Publish(domain.ActivityEvent{
+			ID:             newID(),
+			ProjectID:      projectID,
+			ActorSessionID: sessionID,
+			Action:         "session.activity",
+			TargetType:     "agent_session",
+			TargetID:       sessionID,
+			CreatedAt:      now,
+		})
+	}
 }
 
 // DetachAllActiveSessions marks any previously active sessions as detached on server startup

@@ -72,8 +72,8 @@ class RolesView extends ConsumerWidget {
               return GridView.builder(
                 padding: const EdgeInsets.all(20),
                 gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                  maxCrossAxisExtent: 430,
-                  mainAxisExtent: 298,
+                  maxCrossAxisExtent: 440,
+                  mainAxisExtent: 356,
                   crossAxisSpacing: 16,
                   mainAxisSpacing: 16,
                 ),
@@ -260,10 +260,20 @@ class RolesView extends ConsumerWidget {
                     ],
                   ),
                 ),
+                const SizedBox(height: 8),
+                const Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    'Optional URL params: &model=claude-opus-4-6&effort=high',
+                    style: TextStyle(fontSize: 11, color: Colors.white54),
+                  ),
+                ),
               ],
             ),
           ),
-          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+          ],
         ),
       ),
     );
@@ -420,7 +430,7 @@ class _RoleCard extends StatelessWidget {
                   const Divider(),
                   const SizedBox(height: 8),
                   SizedBox(
-                    height: 32,
+                    height: 86,
                     child: role.sessions.isEmpty
                         ? const Align(
                             alignment: Alignment.centerLeft,
@@ -430,45 +440,12 @@ class _RoleCard extends StatelessWidget {
                             ),
                           )
                         : ListView.separated(
-                            scrollDirection: Axis.horizontal,
                             itemCount: role.sessions.length,
-                            separatorBuilder: (_, _) => const SizedBox(width: 6),
-                            itemBuilder: (context, idx) {
-                              final s = role.sessions[idx];
-                              final col = AppTheme.clientColor(s.clientType);
-                              return Container(
-                                padding: const EdgeInsets.only(left: 8, right: 4),
-                                decoration: BoxDecoration(
-                                  color: col.withValues(alpha: 0.12),
-                                  borderRadius: BorderRadius.circular(999),
-                                  border: Border.all(color: col.withValues(alpha: 0.45)),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Container(
-                                      width: 6,
-                                      height: 6,
-                                      decoration: BoxDecoration(color: col, shape: BoxShape.circle),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Text(
-                                      '${s.clientLabel} · ${AppTheme.relativeTime(s.lastSeenAt)}',
-                                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: col),
-                                    ),
-                                    const SizedBox(width: 2),
-                                    InkWell(
-                                      borderRadius: BorderRadius.circular(999),
-                                      onTap: () => onDetachSession(s.id),
-                                      child: Padding(
-                                        padding: const EdgeInsets.all(4),
-                                        child: Icon(Icons.close, size: 13, color: col),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              );
-                            },
+                            separatorBuilder: (_, _) => const SizedBox(height: 6),
+                            itemBuilder: (context, idx) => _SessionTelemetryTile(
+                              session: role.sessions[idx],
+                              onDetach: () => onDetachSession(role.sessions[idx].id),
+                            ),
                           ),
                   ),
                   const SizedBox(height: 10),
@@ -498,6 +475,111 @@ class _RoleCard extends StatelessWidget {
                     ],
                   ),
                 ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SessionTelemetryTile extends StatelessWidget {
+  final AgentSession session;
+  final VoidCallback onDetach;
+
+  const _SessionTelemetryTile({
+    required this.session,
+    required this.onDetach,
+  });
+
+  String _identityTitle() {
+    final s = session;
+    final modelEffort = [
+      if (s.model.isNotEmpty) s.model,
+      if (s.reasoningEffort.isNotEmpty) s.reasoningEffort,
+    ].join(' · ');
+
+    final meta = <String>[
+      if (s.clientType.isNotEmpty) s.clientType,
+      if (modelEffort.isNotEmpty) modelEffort,
+    ];
+    final label = s.clientLabel.isEmpty ? s.clientType : s.clientLabel;
+    if (meta.isEmpty || (meta.length == 1 && meta.first == label)) {
+      return label;
+    }
+    return '$label (${meta.join(' / ')})';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final col = AppTheme.clientColor(session.clientType);
+    final actTime = session.lastActionAt ?? session.lastSeenAt;
+    final age = DateTime.now().difference(actTime.toLocal());
+    final isStandby = session.lastTool == 'inbox_wait';
+
+    late final Color dotColor;
+    var animateDot = false;
+    if (age.inMinutes < 3) {
+      dotColor = isStandby ? const Color(0xFF38BDF8) : AppTheme.emerald;
+      animateDot = !isStandby;
+    } else if (age.inMinutes < 10) {
+      dotColor = AppTheme.amber;
+    } else {
+      dotColor = const Color(0xFF64748B);
+    }
+
+    final connTime = session.attachedAt.toLocal().toString().substring(11, 16);
+    final relAct = AppTheme.relativeTime(actTime);
+    final activityLabel = isStandby
+        ? 'standby (inbox_wait) · $relAct'
+        : (session.lastTool.isNotEmpty ? '⚡ ${session.lastTool} · $relAct' : 'seen $relAct');
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(9, 6, 5, 6),
+      decoration: BoxDecoration(
+        color: col.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: col.withValues(alpha: 0.42)),
+      ),
+      child: Row(
+        children: [
+          PulsingDot(color: dotColor, size: 7, animate: animateDot),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  _identityTitle(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: col),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'conn $connTime · $activityLabel',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTheme.monoStyle.copyWith(
+                    fontSize: 10,
+                    color: (!isStandby && age.inMinutes < 3 && session.lastTool.isNotEmpty)
+                        ? AppTheme.emerald
+                        : Colors.white60,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Tooltip(
+            message: 'Detach session',
+            child: InkWell(
+              borderRadius: BorderRadius.circular(999),
+              onTap: onDetach,
+              child: Padding(
+                padding: const EdgeInsets.all(4),
+                child: Icon(Icons.close, size: 14, color: col),
               ),
             ),
           ),

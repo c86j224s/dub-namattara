@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -88,11 +89,13 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 
 	// 4. role_attach
 	type roleAttachIn struct {
-		Project     string `json:"project,omitempty" jsonschema:"Project ID or slug (defaults to URL/header project hint if configured)"`
-		Role        string `json:"role" jsonschema:"Role slug or ID to attach to"`
-		ClientType  string `json:"client_type,omitempty" jsonschema:"Client identifier: claude-code, codex, grok-build, antigravity, or custom (auto-detected from MCP ClientInfo if omitted)"`
-		ClientLabel string `json:"client_label,omitempty" jsonschema:"Optional label for this agent instance"`
-		AutoCreate  bool   `json:"auto_create,omitempty" jsonschema:"Create project/role automatically if missing"`
+		Project         string `json:"project,omitempty" jsonschema:"Project ID or slug (defaults to URL/header project hint if configured)"`
+		Role            string `json:"role" jsonschema:"Role slug or ID to attach to"`
+		ClientType      string `json:"client_type,omitempty" jsonschema:"Client identifier: claude-code, codex, grok-build, antigravity, or custom (auto-detected from MCP ClientInfo if omitted)"`
+		ClientLabel     string `json:"client_label,omitempty" jsonschema:"Optional label for this agent instance"`
+		Model           string `json:"model,omitempty" jsonschema:"Optional LLM model identifier (e.g. claude-opus-4-6, gpt-5.3-codex, gemini-3-pro)"`
+		ReasoningEffort string `json:"reasoning_effort,omitempty" jsonschema:"Optional reasoning effort level (e.g. low, medium, high, xhigh)"`
+		AutoCreate      bool   `json:"auto_create,omitempty" jsonschema:"Create project/role automatically if missing"`
 	}
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "role_attach",
@@ -115,6 +118,14 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		if label == "" {
 			label = state.hints.ClientLabel
 		}
+		model := in.Model
+		if model == "" {
+			model = state.hints.Model
+		}
+		effort := in.ReasoningEffort
+		if effort == "" {
+			effort = state.hints.ReasoningEffort
+		}
 		state.mu.Unlock()
 
 		if prevSess != "" {
@@ -125,12 +136,14 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 			mcpID = req.Session.ID()
 		}
 		proj, role, sess, err := s.svc.AttachSession(ctx, service.AttachSessionInput{
-			Project:      project,
-			Role:         in.Role,
-			MCPSessionID: mcpID,
-			ClientType:   cType,
-			ClientLabel:  label,
-			AutoCreate:   in.AutoCreate,
+			Project:         project,
+			Role:            in.Role,
+			MCPSessionID:    mcpID,
+			ClientType:      cType,
+			ClientLabel:     label,
+			Model:           model,
+			ReasoningEffort: effort,
+			AutoCreate:      in.AutoCreate,
 		})
 		if err != nil {
 			return nil, nil, err
@@ -757,6 +770,13 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		mentions, err := s.svc.ListMentions(ctx, b.ProjectID, targetRole, in.Status, in.Limit)
 		if err != nil {
 			return nil, nil, err
+		}
+		if b.RoleID != "" && len(mentions) > 0 && (targetRole == b.RoleID || strings.EqualFold(targetRole, b.RoleSlug)) {
+			ids := make([]string, len(mentions))
+			for i := range mentions {
+				ids[i] = mentions[i].ID
+			}
+			_, _ = s.svc.MarkMentionsRead(ctx, b.ProjectID, ids, b.RoleID, b.SessionID)
 		}
 		return s.respond(ctx, b, map[string]any{"mentions": mentions})
 	})

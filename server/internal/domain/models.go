@@ -148,9 +148,13 @@ type AgentSession struct {
 	RoleID       string        `json:"role_id"`
 	RoleSlug     string        `json:"role_slug,omitempty"`
 	MCPSessionID string        `json:"mcp_session_id,omitempty"`
-	ClientType   ClientType    `json:"client_type"`
-	ClientLabel  string        `json:"client_label"`
-	Status       SessionStatus `json:"status"`
+	ClientType      ClientType    `json:"client_type"`
+	ClientLabel     string        `json:"client_label"`
+	Model           string        `json:"model,omitempty"`
+	ReasoningEffort string        `json:"reasoning_effort,omitempty"`
+	LastTool        string        `json:"last_tool,omitempty"`
+	LastActionAt    *time.Time    `json:"last_action_at,omitempty"`
+	Status          SessionStatus `json:"status"`
 	AttachedAt   time.Time     `json:"attached_at"`
 	LastSeenAt   time.Time     `json:"last_seen_at"`
 	DetachedAt   *time.Time    `json:"detached_at,omitempty"`
@@ -261,6 +265,7 @@ type Mention struct {
 	Message            string        `json:"message"`
 	Status             MentionStatus `json:"status"`
 	HandledBySessionID string        `json:"handled_by_session_id,omitempty"`
+	ReadAt             *time.Time    `json:"read_at,omitempty"`
 	CreatedAt          time.Time     `json:"created_at"`
 	UpdatedAt          time.Time     `json:"updated_at"`
 }

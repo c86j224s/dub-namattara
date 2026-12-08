@@ -215,6 +215,7 @@ class _BlackboardViewState extends ConsumerState<BlackboardView> {
         );
     final entries = _groupChatEntries(chatState.mentions);
     final holdCount = chatState.mentions.where((m) => m.targetRoleSlug == 'human' && m.status == 'acked').length;
+    final onlineRoleSlugs = {for (final r in roles) if (r.sessions.isNotEmpty) r.slug};
 
     return Row(
       children: [
@@ -611,7 +612,10 @@ class _BlackboardViewState extends ConsumerState<BlackboardView> {
                                             children: [
                                               if (showDateHeader) _DateDividerChip(date: entry.createdAt),
                                               if (entry.isOutgoing)
-                                                _OutgoingChatBubble(targets: entry.targets)
+                                                _OutgoingChatBubble(
+                                                  targets: entry.targets,
+                                                  onlineRoleSlugs: onlineRoleSlugs,
+                                                )
                                               else
                                                 _IncomingChatBubble(
                                                   mention: entry.incomingMention!,
@@ -1212,103 +1216,156 @@ class _IncomingChatBubble extends StatelessWidget {
 
 class _OutgoingChatBubble extends StatelessWidget {
   final List<Mention> targets;
-  const _OutgoingChatBubble({required this.targets});
+  final Set<String> onlineRoleSlugs;
+  const _OutgoingChatBubble({required this.targets, this.onlineRoleSlugs = const {}});
 
-  Color _dotColor(String status) {
-    switch (status) {
-      case 'resolved':
-        return const Color(0xFF10B981);
-      case 'acked':
-        return const Color(0xFF38BDF8);
-      default:
-        return const Color(0xFFF59E0B);
-    }
+  Color _chipColor(Mention t) {
+    if (t.isResolved) return AppTheme.emerald;
+    if (t.isRead) return const Color(0xFF38BDF8);
+    return onlineRoleSlugs.contains(t.targetRoleSlug) ? AppTheme.gold : const Color(0xFF94A3B8);
   }
 
-  String _statusTip(String status) {
-    switch (status) {
-      case 'resolved':
-        return 'Done';
-      case 'acked':
-        return 'Acked';
-      default:
-        return 'Unread';
+  IconData _chipIcon(Mention t) {
+    if (t.isResolved) return Icons.done_all;
+    if (t.isRead) return Icons.done;
+    return Icons.radio_button_unchecked;
+  }
+
+  String _chipTooltip(Mention t) {
+    if (t.isResolved) return '@${t.targetRoleSlug}: Done';
+    if (t.isRead) {
+      final readTime = t.readAt != null ? ' · ${t.readAt!.toLocal().toString().substring(11, 16)}' : '';
+      return '@${t.targetRoleSlug}: Read$readTime';
     }
+    final offlineNote = onlineRoleSlugs.contains(t.targetRoleSlug) ? '' : ' (offline)';
+    return '@${t.targetRoleSlug}: Unread$offlineNote';
   }
 
   @override
   Widget build(BuildContext context) {
     final first = targets.first;
     final hhmm = first.createdAt.toLocal().toString().substring(11, 16);
+    final unreadTargets = targets.where((t) => !t.isRead).toList();
+    final allResolved = targets.isNotEmpty && targets.every((t) => t.isResolved);
 
     return Align(
       alignment: Alignment.centerRight,
       child: Padding(
-        padding: const EdgeInsets.only(left: 36),
-        child: Container(
-          decoration: BoxDecoration(
-            gradient: const LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [Color(0xFF231F4A), Color(0xFF171A34)],
+        padding: const EdgeInsets.only(left: 20),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (unreadTargets.isNotEmpty)
+                  Tooltip(
+                    message: 'Not yet read by: ${unreadTargets.map((t) => "@${t.targetRoleSlug}").join(", ")}',
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: AppTheme.gold.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: AppTheme.gold.withValues(alpha: 0.55)),
+                      ),
+                      child: Text(
+                        '${unreadTargets.length}',
+                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: AppTheme.gold),
+                      ),
+                    ),
+                  )
+                else if (allResolved)
+                  const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.done_all, size: 13, color: AppTheme.emerald),
+                      SizedBox(width: 2),
+                      Text('Done', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: AppTheme.emerald)),
+                    ],
+                  )
+                else
+                  const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.done, size: 13, color: Color(0xFF38BDF8)),
+                      SizedBox(width: 2),
+                      Text('Read', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: Color(0xFF38BDF8))),
+                    ],
+                  ),
+                const SizedBox(height: 2),
+                Text(hhmm, style: const TextStyle(fontSize: 10.5, color: Colors.white38)),
+              ],
             ),
-            borderRadius: const BorderRadius.only(
-              topLeft: Radius.circular(14),
-              topRight: Radius.circular(4),
-              bottomLeft: Radius.circular(14),
-              bottomRight: Radius.circular(14),
-            ),
-            border: Border.all(color: AppTheme.accent.withValues(alpha: 0.48)),
-          ),
-          padding: const EdgeInsets.all(12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Wrap(
+            const SizedBox(width: 7),
+            Flexible(
+              child: Container(
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xFF231F4A), Color(0xFF171A34)],
+                  ),
+                  borderRadius: const BorderRadius.only(
+                    topLeft: Radius.circular(14),
+                    topRight: Radius.circular(4),
+                    bottomLeft: Radius.circular(14),
+                    bottomRight: Radius.circular(14),
+                  ),
+                  border: Border.all(color: AppTheme.accent.withValues(alpha: 0.48)),
+                ),
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
                       spacing: 6,
                       runSpacing: 4,
                       children: [
                         for (final t in targets)
                           Tooltip(
-                            message: '@${t.targetRoleSlug}: ${_statusTip(t.status)}',
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: AppTheme.surface.withValues(alpha: 0.7),
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(color: _dotColor(t.status).withValues(alpha: 0.5)),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    t.status == 'resolved' ? Icons.done_all : Icons.circle,
-                                    size: t.status == 'resolved' ? 12 : 8,
-                                    color: _dotColor(t.status),
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Text(
-                                    '@${t.targetRoleSlug}',
-                                    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
-                                  ),
-                                ],
+                            message: _chipTooltip(t),
+                            child: Opacity(
+                              opacity: (!t.isRead && !onlineRoleSlugs.contains(t.targetRoleSlug)) ? 0.68 : 1.0,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: AppTheme.surface.withValues(alpha: 0.7),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: _chipColor(t).withValues(alpha: 0.52)),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      _chipIcon(t),
+                                      size: 11.5,
+                                      color: _chipColor(t),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      '@${t.targetRoleSlug}',
+                                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+                                    ),
+                                    if (!t.isRead && !onlineRoleSlugs.contains(t.targetRoleSlug)) ...[
+                                      const SizedBox(width: 4),
+                                      const Text('off', style: TextStyle(fontSize: 9.5, color: Colors.white38)),
+                                    ],
+                                  ],
+                                ),
                               ),
                             ),
                           ),
                       ],
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(hhmm, style: const TextStyle(fontSize: 11, color: Colors.white54)),
-                ],
+                    const SizedBox(height: 6),
+                    SelectableText(first.message, style: const TextStyle(fontSize: 13)),
+                  ],
+                ),
               ),
-              const SizedBox(height: 6),
-              SelectableText(first.message, style: const TextStyle(fontSize: 13)),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );

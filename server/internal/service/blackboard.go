@@ -206,7 +206,7 @@ func (s *Service) QueryMentions(ctx context.Context, in QueryMentionsInput) (Men
 		limit = 50
 	}
 	q := `SELECT m.id, m.project_id, m.target_role_id, tr.slug, m.from_role_id, fr.slug, m.from_session_id,
-	             m.source_type, m.source_id, m.message, m.status, m.handled_by_session_id, m.created_at, m.updated_at
+	             m.source_type, m.source_id, m.message, m.status, m.handled_by_session_id, m.read_at, m.created_at, m.updated_at
 	      FROM mentions m
 	      JOIN roles tr ON tr.id = m.target_role_id
 	      LEFT JOIN roles fr ON fr.id = m.from_role_id
@@ -257,10 +257,10 @@ func (s *Service) QueryMentions(ctx context.Context, in QueryMentionsInput) (Men
 	out := make([]domain.Mention, 0)
 	for rows.Next() {
 		var m domain.Mention
-		var fID, fSlug, fSess, hSess sql.NullString
+		var fID, fSlug, fSess, hSess, ra sql.NullString
 		var st, ca, ua string
 		if err := rows.Scan(&m.ID, &m.ProjectID, &m.TargetRoleID, &m.TargetRoleSlug, &fID, &fSlug, &fSess,
-			&m.SourceType, &m.SourceID, &m.Message, &st, &hSess, &ca, &ua); err != nil {
+			&m.SourceType, &m.SourceID, &m.Message, &st, &hSess, &ra, &ca, &ua); err != nil {
 			return MentionPage{}, err
 		}
 		m.FromRoleID = fID.String
@@ -268,6 +268,7 @@ func (s *Service) QueryMentions(ctx context.Context, in QueryMentionsInput) (Men
 		m.FromSessionID = fSess.String
 		m.Status = domain.MentionStatus(st)
 		m.HandledBySessionID = hSess.String
+		m.ReadAt = parseNullTimePtr(ra)
 		m.CreatedAt = parseTime(ca)
 		m.UpdatedAt = parseTime(ua)
 		out = append(out, m)
@@ -331,10 +332,17 @@ func (s *Service) UpdateMentionStatus(ctx context.Context, projectID, mentionID 
 	fromRoleSlug = fSlug.String
 
 	now := nowUTC()
-	_, err = s.db.ExecContext(ctx,
-		`UPDATE mentions SET status = ?, handled_by_session_id = NULLIF(?, ''), updated_at = ? WHERE id = ? AND project_id = ?`,
-		string(status), actor.SessionID, formatTime(now), mentionID, proj.ID,
-	)
+	if status == domain.MentionAcked || status == domain.MentionResolved {
+		_, err = s.db.ExecContext(ctx,
+			`UPDATE mentions SET status = ?, handled_by_session_id = NULLIF(?, ''), read_at = COALESCE(read_at, ?), updated_at = ? WHERE id = ? AND project_id = ?`,
+			string(status), actor.SessionID, formatTime(now), formatTime(now), mentionID, proj.ID,
+		)
+	} else {
+		_, err = s.db.ExecContext(ctx,
+			`UPDATE mentions SET status = ?, handled_by_session_id = NULLIF(?, ''), updated_at = ? WHERE id = ? AND project_id = ?`,
+			string(status), actor.SessionID, formatTime(now), mentionID, proj.ID,
+		)
+	}
 	if err != nil {
 		return domain.Mention{}, err
 	}
@@ -344,18 +352,18 @@ func (s *Service) UpdateMentionStatus(ctx context.Context, projectID, mentionID 
 	}
 
 	var m domain.Mention
-	var mfID, mfSlug, mfSess, mhSess sql.NullString
+	var mfID, mfSlug, mfSess, mhSess, ra sql.NullString
 	var st, ca, ua string
 	err = s.db.QueryRowContext(ctx,
 		`SELECT m.id, m.project_id, m.target_role_id, tr.slug, m.from_role_id, fr.slug, m.from_session_id,
-		        m.source_type, m.source_id, m.message, m.status, m.handled_by_session_id, m.created_at, m.updated_at
+		        m.source_type, m.source_id, m.message, m.status, m.handled_by_session_id, m.read_at, m.created_at, m.updated_at
 		 FROM mentions m
 		 JOIN roles tr ON tr.id = m.target_role_id
 		 LEFT JOIN roles fr ON fr.id = m.from_role_id
 		 WHERE m.id = ?`,
 		mentionID,
 	).Scan(&m.ID, &m.ProjectID, &m.TargetRoleID, &m.TargetRoleSlug, &mfID, &mfSlug, &mfSess,
-		&m.SourceType, &m.SourceID, &m.Message, &st, &mhSess, &ca, &ua)
+		&m.SourceType, &m.SourceID, &m.Message, &st, &mhSess, &ra, &ca, &ua)
 	if err != nil {
 		return domain.Mention{}, err
 	}
@@ -364,12 +372,95 @@ func (s *Service) UpdateMentionStatus(ctx context.Context, projectID, mentionID 
 	m.FromSessionID = mfSess.String
 	m.Status = domain.MentionStatus(st)
 	m.HandledBySessionID = mhSess.String
+	m.ReadAt = parseNullTimePtr(ra)
 	m.CreatedAt = parseTime(ca)
 	m.UpdatedAt = parseTime(ua)
 
 	s.recordActivity(ctx, proj.ID, actor, "mention."+string(status), "mention", m.ID, false,
 		fmt.Sprintf("Mention %s by @%s", status, actor.RoleSlug), nil)
 	return m, nil
+}
+
+func parseNullTimePtr(ns sql.NullString) *time.Time {
+	if !ns.Valid || strings.TrimSpace(ns.String) == "" {
+		return nil
+	}
+	t := parseTime(ns.String)
+	if t.IsZero() {
+		return nil
+	}
+	return &t
+}
+
+func (s *Service) MarkMentionsRead(ctx context.Context, projectID string, mentionIDs []string, readerRoleID, readerSessionID string) (int, error) {
+	if strings.TrimSpace(projectID) == "" || strings.TrimSpace(readerRoleID) == "" || len(mentionIDs) == 0 {
+		return 0, nil
+	}
+	proj, err := s.ResolveProject(ctx, projectID)
+	if err != nil {
+		return 0, err
+	}
+	seen := make(map[string]bool, len(mentionIDs))
+	ids := make([]string, 0, len(mentionIDs))
+	for _, raw := range mentionIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+
+	now := nowUTC()
+	nowStr := formatTime(now)
+	placeholders := make([]string, len(ids))
+	args := make([]any, 0, len(ids)+4)
+	args = append(args, nowStr, nowStr, proj.ID, readerRoleID)
+	for i, id := range ids {
+		placeholders[i] = "?"
+		args = append(args, id)
+	}
+	q := fmt.Sprintf(
+		`UPDATE mentions SET read_at = ?, updated_at = ? WHERE project_id = ? AND target_role_id = ? AND read_at IS NULL AND id IN (%s)`,
+		strings.Join(placeholders, ","),
+	)
+	res, err := s.db.ExecContext(ctx, q, args...)
+	if err != nil {
+		return 0, err
+	}
+	affected, _ := res.RowsAffected()
+	if affected > 0 && s.hub != nil {
+		s.hub.Publish(domain.ActivityEvent{
+			ID:             newID(),
+			ProjectID:      proj.ID,
+			ActorRoleID:    readerRoleID,
+			ActorSessionID: readerSessionID,
+			Action:         "mention.read",
+			TargetType:     "mention",
+			CreatedAt:      now,
+		})
+	}
+	return int(affected), nil
+}
+
+func mentionIDsSlice(list []domain.Mention) []string {
+	ids := make([]string, len(list))
+	for i := range list {
+		ids[i] = list[i].ID
+	}
+	return ids
+}
+
+func stampUnreadReadAt(list []domain.Mention, t time.Time) {
+	for i := range list {
+		if list[i].ReadAt == nil {
+			tCopy := t
+			list[i].ReadAt = &tCopy
+		}
+	}
 }
 
 func (s *Service) GetUnreadInboxSummary(ctx context.Context, projectID, roleID string) (domain.InboxSummary, error) {
@@ -500,6 +591,11 @@ func (s *Service) WaitForInboxEvents(ctx context.Context, in WaitInboxInput) (Wa
 		return WaitInboxResult{}, err
 	}
 	if len(unread) > 0 {
+		if actor.RoleID == targetRole.ID {
+			if n, err := s.MarkMentionsRead(ctx, proj.ID, mentionIDsSlice(unread), targetRole.ID, actor.SessionID); err == nil && n > 0 {
+				stampUnreadReadAt(unread, nowUTC())
+			}
+		}
 		return WaitInboxResult{
 			Woke:           true,
 			Reason:         "unread_mentions",
@@ -570,6 +666,11 @@ func (s *Service) WaitForInboxEvents(ctx context.Context, in WaitInboxInput) (Wa
 				freshUnread, err := s.ListMentions(ctx, proj.ID, targetRole.ID, string(domain.MentionUnread), 20)
 				if err != nil {
 					freshUnread = []domain.Mention{}
+				}
+				if len(freshUnread) > 0 && actor.RoleID == targetRole.ID {
+					if n, err := s.MarkMentionsRead(ctx, proj.ID, mentionIDsSlice(freshUnread), targetRole.ID, actor.SessionID); err == nil && n > 0 {
+						stampUnreadReadAt(freshUnread, nowUTC())
+					}
 				}
 				evCopy := ev
 				return WaitInboxResult{

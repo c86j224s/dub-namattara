@@ -563,3 +563,132 @@ func TestDAGSpawnedFromAndOneShotUpsert(t *testing.T) {
 		t.Fatalf("expected ErrInvalidInput on bogus relation, got %v", err)
 	}
 }
+
+func TestMentionReadReceipts(t *testing.T) {
+	ctx := context.Background()
+	svc, hub := newTestService(t)
+
+	proj, _, err := svc.CreateProject(ctx, service.CreateProjectInput{Slug: "read-proj", Name: "Read Receipts"})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	humanRole, err := svc.GetRole(ctx, proj.ID, "human")
+	if err != nil {
+		t.Fatalf("GetRole(human): %v", err)
+	}
+	_, roleBE, sessBE, err := svc.AttachSession(ctx, service.AttachSessionInput{
+		Project: proj.ID, Role: "backend", ClientType: "codex", AutoCreate: true,
+	})
+	if err != nil {
+		t.Fatalf("AttachSession(backend): %v", err)
+	}
+	_, roleFE, sessFE, err := svc.AttachSession(ctx, service.AttachSessionInput{
+		Project: proj.ID, Role: "frontend", ClientType: "claude_code", AutoCreate: true,
+	})
+	if err != nil {
+		t.Fatalf("AttachSession(frontend): %v", err)
+	}
+
+	evCh, unsub := hub.Subscribe(proj.ID)
+	defer unsub()
+
+	if err := svc.SendMention(ctx, service.SendMentionInput{
+		ProjectID: proj.ID, TargetRole: "backend", Message: "Please deploy v2", ActorRoleID: humanRole.ID,
+	}); err != nil {
+		t.Fatalf("SendMention: %v", err)
+	}
+
+	// Consume mention.created event from hub
+	<-evCh
+
+	// Verify initial ReadAt is nil
+	before, err := svc.ListMentions(ctx, proj.ID, "backend", "unread", 10)
+	if err != nil || len(before) != 1 || before[0].ReadAt != nil || before[0].Status != domain.MentionUnread {
+		t.Fatalf("expected 1 unread mention with nil ReadAt, got %+v err=%v", before, err)
+	}
+
+	// Different role calling MarkMentionsRead must NOT mark backend's mention read
+	affected, err := svc.MarkMentionsRead(ctx, proj.ID, []string{before[0].ID}, roleFE.ID, sessFE.ID)
+	if err != nil || affected != 0 {
+		t.Fatalf("expected 0 affected when wrong role marks read, got %d err=%v", affected, err)
+	}
+
+	// Backend consumes via WaitForInboxEvents -> ReadAt stamped, Status stays unread, mention.read published
+	res, err := svc.WaitForInboxEvents(ctx, service.WaitInboxInput{
+		ProjectID: proj.ID, TimeoutSeconds: 1, ActorSessionID: sessBE.ID,
+	})
+	if err != nil || !res.Woke || len(res.UnreadMentions) != 1 || res.UnreadMentions[0].ReadAt == nil {
+		t.Fatalf("expected WaitForInboxEvents to stamp ReadAt, got %+v err=%v", res, err)
+	}
+	if res.UnreadMentions[0].Status != domain.MentionUnread {
+		t.Fatalf("expected status to remain unread until explicit inbox_update, got %s", res.UnreadMentions[0].Status)
+	}
+
+	select {
+	case ev := <-evCh:
+		if ev.Action != "mention.read" || ev.ActorRoleID != roleBE.ID {
+			t.Fatalf("expected mention.read event from backend, got %+v", ev)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("timed out waiting for mention.read SSE hub event")
+	}
+
+	// Resolve sets/preserves ReadAt
+	resolved, err := svc.UpdateMentionStatus(ctx, proj.ID, before[0].ID, domain.MentionResolved, "", roleBE.ID, sessBE.ID)
+	if err != nil || resolved.Status != domain.MentionResolved || resolved.ReadAt == nil {
+		t.Fatalf("expected resolved mention to preserve ReadAt, got %+v err=%v", resolved, err)
+	}
+}
+
+func TestSessionMetadataAndToolActivity(t *testing.T) {
+	ctx := context.Background()
+	svc, hub := newTestService(t)
+
+	proj, _, err := svc.CreateProject(ctx, service.CreateProjectInput{Slug: "meta-proj", Name: "Session Meta"})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	evCh, unsub := hub.Subscribe(proj.ID)
+	defer unsub()
+
+	_, role, sess, err := svc.AttachSession(ctx, service.AttachSessionInput{
+		Project:         proj.ID,
+		Role:            "architect",
+		ClientType:      "claude-code",
+		ClientLabel:     "Main Agent",
+		Model:           "claude-opus-4-6",
+		ReasoningEffort: "high",
+		AutoCreate:      true,
+	})
+	if err != nil {
+		t.Fatalf("AttachSession: %v", err)
+	}
+	if sess.Model != "claude-opus-4-6" || sess.ReasoningEffort != "high" || sess.LastTool != "role_attach" || sess.LastActionAt == nil {
+		t.Fatalf("unexpected attached session metadata: %+v", sess)
+	}
+
+	svc.RecordSessionToolCall(ctx, proj.ID, sess.ID, "dag_node_upsert")
+
+	sessions, err := svc.ListSessions(ctx, proj.ID, role.ID, true)
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("ListSessions: len=%d err=%v", len(sessions), err)
+	}
+	got := sessions[0]
+	if got.Model != "claude-opus-4-6" || got.ReasoningEffort != "high" || got.LastTool != "dag_node_upsert" || got.LastActionAt == nil {
+		t.Fatalf("unexpected updated session telemetry: %+v", got)
+	}
+
+	sawActivity := false
+	timeout := time.After(500 * time.Millisecond)
+	for !sawActivity {
+		select {
+		case ev := <-evCh:
+			if ev.Action == "session.activity" && ev.TargetID == sess.ID {
+				sawActivity = true
+			}
+		case <-timeout:
+			t.Fatal("timed out waiting for session.activity SSE event")
+		}
+	}
+}

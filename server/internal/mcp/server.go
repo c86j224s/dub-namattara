@@ -16,10 +16,12 @@ import (
 )
 
 type connectHints struct {
-	Project     string
-	Role        string
-	ClientType  string
-	ClientLabel string
+	Project         string
+	Role            string
+	ClientType      string
+	ClientLabel     string
+	Model           string
+	ReasoningEffort string
 }
 
 type sessionState struct {
@@ -67,10 +69,12 @@ func extractHints(req *http.Request) connectHints {
 		return ""
 	}
 	return connectHints{
-		Project:     firstNonEmpty(q.Get("project"), req.Header.Get("X-Project")),
-		Role:        firstNonEmpty(q.Get("role"), req.Header.Get("X-Role")),
-		ClientType:  firstNonEmpty(q.Get("client"), req.Header.Get("X-Client-Type")),
-		ClientLabel: firstNonEmpty(q.Get("label"), req.Header.Get("X-Client-Label")),
+		Project:         firstNonEmpty(q.Get("project"), req.Header.Get("X-Project")),
+		Role:            firstNonEmpty(q.Get("role"), req.Header.Get("X-Role")),
+		ClientType:      firstNonEmpty(q.Get("client"), req.Header.Get("X-Client-Type")),
+		ClientLabel:     firstNonEmpty(q.Get("label"), req.Header.Get("X-Client-Label")),
+		Model:           firstNonEmpty(q.Get("model"), req.Header.Get("X-Model")),
+		ReasoningEffort: firstNonEmpty(q.Get("effort"), q.Get("reasoning_effort"), req.Header.Get("X-Reasoning-Effort")),
 	}
 }
 
@@ -111,7 +115,7 @@ func (s *Server) newBoundMCPServer(hints connectHints) *mcp.Server {
 	}, &mcp.ServerOptions{
 		Instructions: "dub-namattara (also known as '운명의 서판' / Tablet of Destinies) — central multi-agent coordination MCP server. " +
 			"When the user refers to '운명의 서판' or 'Tablet of Destinies', they mean this MCP server. " +
-			"1) If not yet attached via URL params, call role_attach first. " +
+			"1) If not yet attached via URL params, call role_attach first (include your model and reasoning_effort if known). " +
 			"2) Check inbox_list(status='unread') at session start, after completing each milestone, and BEFORE finishing any task. " +
 			"3) Whenever a tool response includes '_inbox', read and handle those mentions immediately and mark them via inbox_update. " +
 			"4) PERSISTENT STANDBY RULE: Do NOT stop or go idle after finishing a single goal or task while the session remains open and no new user instruction is given. " +
@@ -145,12 +149,14 @@ func (s *Server) resolveBinding(ctx context.Context, req *mcp.CallToolRequest, s
 		}
 		cType := inferClientType("", state.hints.ClientType, req)
 		proj, role, sess, err := s.svc.AttachSession(ctx, service.AttachSessionInput{
-			Project:      state.hints.Project,
-			Role:         state.hints.Role,
-			MCPSessionID: mcpSessID,
-			ClientType:   cType,
-			ClientLabel:  state.hints.ClientLabel,
-			AutoCreate:   true,
+			Project:         state.hints.Project,
+			Role:            state.hints.Role,
+			MCPSessionID:    mcpSessID,
+			ClientType:      cType,
+			ClientLabel:     state.hints.ClientLabel,
+			Model:           state.hints.Model,
+			ReasoningEffort: state.hints.ReasoningEffort,
+			AutoCreate:      true,
 		})
 		if err == nil {
 			state.projectID = proj.ID
@@ -184,6 +190,11 @@ func (s *Server) resolveBinding(ctx context.Context, req *mcp.CallToolRequest, s
 			}
 			return resolvedBinding{}, err
 		}
+		toolName := ""
+		if req != nil && req.Params != nil {
+			toolName = req.Params.Name
+		}
+		s.svc.RecordSessionToolCall(ctx, b.ProjectID, b.SessionID, toolName)
 	}
 
 	if projectOverride == "" && b.ProjectID == "" {
@@ -218,6 +229,13 @@ func (s *Server) respond(ctx context.Context, b resolvedBinding, payload map[str
 	if b.ProjectID != "" && b.RoleID != "" {
 		if inbox, err := s.svc.GetUnreadInboxSummary(ctx, b.ProjectID, b.RoleID); err == nil && inbox.UnreadCount > 0 {
 			payload["_inbox"] = compactInboxSummary(inbox)
+			if len(inbox.Latest) > 0 {
+				ids := make([]string, len(inbox.Latest))
+				for i := range inbox.Latest {
+					ids[i] = inbox.Latest[i].ID
+				}
+				_, _ = s.svc.MarkMentionsRead(ctx, b.ProjectID, ids, b.RoleID, b.SessionID)
+			}
 		}
 	}
 	if b.RoleSlug != "" {

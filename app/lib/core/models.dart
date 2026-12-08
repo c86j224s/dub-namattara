@@ -59,6 +59,10 @@ class AgentSession {
   final String roleSlug;
   final String clientType;
   final String clientLabel;
+  final String model;
+  final String reasoningEffort;
+  final String lastTool;
+  final DateTime? lastActionAt;
   final String status;
   final DateTime attachedAt;
   final DateTime lastSeenAt;
@@ -70,6 +74,10 @@ class AgentSession {
     required this.roleSlug,
     required this.clientType,
     required this.clientLabel,
+    this.model = '',
+    this.reasoningEffort = '',
+    this.lastTool = '',
+    this.lastActionAt,
     required this.status,
     required this.attachedAt,
     required this.lastSeenAt,
@@ -82,6 +90,10 @@ class AgentSession {
         roleSlug: j['role_slug'] as String? ?? '',
         clientType: j['client_type'] as String? ?? 'custom',
         clientLabel: j['client_label'] as String? ?? '',
+        model: j['model'] as String? ?? '',
+        reasoningEffort: j['reasoning_effort'] as String? ?? '',
+        lastTool: j['last_tool'] as String? ?? '',
+        lastActionAt: j['last_action_at'] == null ? null : DateTime.tryParse(j['last_action_at'].toString()),
         status: j['status'] as String? ?? 'active',
         attachedAt: DateTime.tryParse(j['attached_at'] as String? ?? '') ?? DateTime.now(),
         lastSeenAt: DateTime.tryParse(j['last_seen_at'] as String? ?? '') ?? DateTime.now(),
@@ -379,6 +391,7 @@ class Mention {
   final String sourceId;
   final String message;
   final String status;
+  final DateTime? readAt;
   final DateTime createdAt;
 
   Mention({
@@ -389,10 +402,14 @@ class Mention {
     required this.sourceId,
     required this.message,
     required this.status,
+    this.readAt,
     required this.createdAt,
   });
 
-  Mention copyWith({String? status}) => Mention(
+  bool get isResolved => status == 'resolved';
+  bool get isRead => readAt != null || status == 'acked' || status == 'resolved';
+
+  Mention copyWith({String? status, DateTime? readAt}) => Mention(
         id: id,
         targetRoleSlug: targetRoleSlug,
         fromRoleSlug: fromRoleSlug,
@@ -400,6 +417,7 @@ class Mention {
         sourceId: sourceId,
         message: message,
         status: status ?? this.status,
+        readAt: readAt ?? this.readAt,
         createdAt: createdAt,
       );
 
@@ -411,6 +429,7 @@ class Mention {
         sourceId: j['source_id'] as String? ?? '',
         message: j['message'] as String? ?? '',
         status: j['status'] as String? ?? 'unread',
+        readAt: j['read_at'] == null ? null : DateTime.tryParse(j['read_at'].toString()),
         createdAt: DateTime.tryParse(j['created_at'] as String? ?? '') ?? DateTime.now(),
       );
 }

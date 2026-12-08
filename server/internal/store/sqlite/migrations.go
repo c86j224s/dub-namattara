@@ -31,6 +31,10 @@ func Migrate(db *sql.DB) error {
 			mcp_session_id TEXT NOT NULL DEFAULT '',
 			client_type TEXT NOT NULL,
 			client_label TEXT NOT NULL DEFAULT '',
+			model TEXT NOT NULL DEFAULT '',
+			reasoning_effort TEXT NOT NULL DEFAULT '',
+			last_tool TEXT NOT NULL DEFAULT '',
+			last_action_at TEXT,
 			status TEXT NOT NULL DEFAULT 'active',
 			attached_at TEXT NOT NULL,
 			last_seen_at TEXT NOT NULL,
@@ -147,6 +151,7 @@ func Migrate(db *sql.DB) error {
 			message TEXT NOT NULL,
 			status TEXT NOT NULL DEFAULT 'unread',
 			handled_by_session_id TEXT REFERENCES agent_sessions(id) ON DELETE SET NULL,
+			read_at TEXT,
 			created_at TEXT NOT NULL,
 			updated_at TEXT NOT NULL
 		);`,
@@ -173,5 +178,42 @@ func Migrate(db *sql.DB) error {
 			return err
 		}
 	}
+	for _, col := range []struct{ table, name, typ string }{
+		{"mentions", "read_at", "TEXT"},
+		{"agent_sessions", "model", "TEXT NOT NULL DEFAULT ''"},
+		{"agent_sessions", "reasoning_effort", "TEXT NOT NULL DEFAULT ''"},
+		{"agent_sessions", "last_tool", "TEXT NOT NULL DEFAULT ''"},
+		{"agent_sessions", "last_action_at", "TEXT"},
+	} {
+		if err := ensureColumn(db, col.table, col.name, col.typ); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func ensureColumn(db *sql.DB, table, column, colType string) error {
+	rows, err := db.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notNull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notNull, &dflt, &pk); err != nil {
+			return err
+		}
+		if name == column {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = db.Exec("ALTER TABLE " + table + " ADD COLUMN " + column + " " + colType)
+	return err
 }
