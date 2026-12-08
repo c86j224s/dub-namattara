@@ -218,6 +218,36 @@ func TestBuildAgentCommandAllCLIs(t *testing.T) {
 			t.Fatalf("antigravity cmd missing %q:\n%s", want, agyCmd)
 		}
 	}
+
+	// 4. Grok Build fresh & resume
+	gb := domain.Role{
+		Slug: "ops",
+		Launcher: domain.RoleLauncher{
+			Agent:          "grok-build",
+			Model:          "grok-4",
+			Effort:         "high",
+			PermissionMode: "unattended",
+		},
+	}
+	gbFresh, gbSessID, err := tmux.BuildAgentCommand("http://127.0.0.1:8787/mcp", proj, gb, "/tmp/ops", false, "")
+	if err != nil || gbSessID == "" {
+		t.Fatalf("grok-build fresh err=%v sessID=%q", err, gbSessID)
+	}
+	for _, want := range []string{"grok mcp list", "grok mcp add --transport http dub-namattara", "&& grok", "--session-id", "--cwd '/tmp/ops'", "--model 'grok-4'", "--reasoning-effort 'high'", "--permission-mode bypassPermissions --always-approve"} {
+		if !strings.Contains(gbFresh, want) {
+			t.Fatalf("grok-build fresh cmd missing %q:\n%s", want, gbFresh)
+		}
+	}
+	gb.Launcher.LastSessionID = "gb-sess-77"
+	gbRes, gbResID, err := tmux.BuildAgentCommand("http://127.0.0.1:8787/mcp", proj, gb, "/tmp/ops", true, "")
+	if err != nil || gbResID != "gb-sess-77" || !strings.Contains(gbRes, "--resume 'gb-sess-77'") {
+		t.Fatalf("unexpected grok-build resume: id=%q err=%v cmd=%s", gbResID, err, gbRes)
+	}
+	gb.Launcher.LastSessionID = ""
+	gbCont, _, err := tmux.BuildAgentCommand("http://127.0.0.1:8787/mcp", proj, gb, "/tmp/ops", true, "")
+	if err != nil || !strings.Contains(gbCont, "--continue") {
+		t.Fatalf("expected --continue for grok-build resume without session id: err=%v cmd=%s", err, gbCont)
+	}
 }
 
 func TestManagerLifecycleAndForceKill(t *testing.T) {

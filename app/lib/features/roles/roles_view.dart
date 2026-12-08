@@ -5,6 +5,22 @@ import '../../core/models.dart';
 import '../../core/providers.dart';
 import '../../core/theme.dart';
 
+List<String> _modelPresetsForAgent(String agent) {
+  switch (agent) {
+    case 'claude':
+      return const ['opus', 'sonnet', 'haiku', 'claude-opus-4-6', 'claude-sonnet-4-6'];
+    case 'codex':
+      return const ['gpt-5.4', 'gpt-5.3-codex', 'gpt-5.2-codex', 'o3'];
+    case 'antigravity':
+      return const ['gemini-3-pro', 'gemini-3-flash'];
+    case 'grok-build':
+    case 'grok':
+      return const ['grok-4', 'grok-4-fast-reasoning', 'grok-code-fast-1'];
+    default:
+      return const [];
+  }
+}
+
 class RolesView extends ConsumerStatefulWidget {
   const RolesView({super.key});
 
@@ -82,6 +98,38 @@ class _RolesViewState extends ConsumerState<RolesView> {
         role: role,
       ),
     );
+  }
+
+  Future<void> _updateRoleLauncher(
+    String projectId,
+    Role role,
+    RoleLauncher nextLauncher, {
+    required bool isTmuxRunning,
+  }) async {
+    try {
+      await ref.read(apiClientProvider).upsertRole(
+            projectId,
+            roleId: role.id,
+            slug: role.slug,
+            name: role.name,
+            description: role.description,
+            scope: role.scope,
+            launcher: nextLauncher,
+          );
+      invalidateProjectData(ref);
+      if (isTmuxRunning && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Saved @${role.slug} launcher — restart tmux window to apply'),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Failed to update launcher: $e')));
+      }
+    }
   }
 
   @override
@@ -176,7 +224,7 @@ class _RolesViewState extends ConsumerState<RolesView> {
                 padding: const EdgeInsets.all(20),
                 gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
                   maxCrossAxisExtent: 440,
-                  mainAxisExtent: 396,
+                  mainAxisExtent: 424,
                   crossAxisSpacing: 16,
                   mainAxisSpacing: 16,
                 ),
@@ -196,6 +244,14 @@ class _RolesViewState extends ConsumerState<RolesView> {
                       await ref.read(apiClientProvider).detachSession(projectId, sid);
                       invalidateProjectData(ref);
                     },
+                    onUpdateLauncher: role.isLaunchable
+                        ? (next) => _updateRoleLauncher(
+                              projectId,
+                              role,
+                              next,
+                              isTmuxRunning: tWin?.running ?? false,
+                            )
+                        : null,
                     onStartTmux: role.isLaunchable
                         ? (resume) => _startRole(projectId, role, resume: resume)
                         : null,
@@ -386,6 +442,7 @@ class _RoleCard extends StatelessWidget {
   final VoidCallback onEdit;
   final VoidCallback onConfig;
   final Future<void> Function(String sessionId) onDetachSession;
+  final Future<void> Function(RoleLauncher next)? onUpdateLauncher;
   final Future<void> Function(bool resume)? onStartTmux;
   final Future<void> Function(bool force)? onStopTmux;
   final VoidCallback? onViewLogs;
@@ -399,6 +456,7 @@ class _RoleCard extends StatelessWidget {
     required this.onEdit,
     required this.onConfig,
     required this.onDetachSession,
+    this.onUpdateLauncher,
     this.onStartTmux,
     this.onStopTmux,
     this.onViewLogs,
@@ -412,8 +470,41 @@ class _RoleCard extends StatelessWidget {
         return 'codex';
       case 'antigravity':
         return 'antigravity';
+      case 'grok-build':
+      case 'grok':
+        return 'grok-build';
       default:
         return 'custom';
+    }
+  }
+
+  Future<void> _promptCustomModel(BuildContext context, String currentModel) async {
+    final ctrl = TextEditingController(text: currentModel);
+    final res = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Model for @${role.slug}'),
+        content: SizedBox(
+          width: 360,
+          child: TextField(
+            controller: ctrl,
+            autofocus: true,
+            decoration: const InputDecoration(
+              labelText: 'Model ID (leave blank for CLI default)',
+              hintText: 'e.g. claude-opus-4-6, gpt-5.4, grok-4',
+            ),
+            onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, ctrl.text.trim()), child: const Text('Apply')),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (res != null && onUpdateLauncher != null) {
+      await onUpdateLauncher!(role.launcher.copyWith(model: res));
     }
   }
 
@@ -518,34 +609,88 @@ class _RoleCard extends StatelessWidget {
                   ),
                   if (role.isLaunchable) ...[
                     const SizedBox(height: 8),
-                    Row(
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 5,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: agentCol.withValues(alpha: 0.14),
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: agentCol.withValues(alpha: 0.4)),
-                          ),
-                          child: Text(
-                            agentName,
-                            style: AppTheme.monoStyle.copyWith(fontSize: 10, fontWeight: FontWeight.w700, color: agentCol),
+                        PopupMenuButton<String>(
+                          tooltip: 'Select CLI agent',
+                          enabled: !tmuxBusy && onUpdateLauncher != null,
+                          color: AppTheme.surfaceElevated,
+                          onSelected: (nextAgent) {
+                            final oldPresets = _modelPresetsForAgent(agentName);
+                            final nextPerm = (nextAgent != 'codex' && permMode == 'full-danger')
+                                ? 'unattended'
+                                : role.launcher.permissionMode;
+                            final nextModel = oldPresets.contains(role.launcher.model) ? '' : role.launcher.model;
+                            onUpdateLauncher?.call(
+                              role.launcher.copyWith(
+                                agent: nextAgent,
+                                permissionMode: nextPerm,
+                                model: nextModel,
+                              ),
+                            );
+                          },
+                          itemBuilder: (_) => const [
+                            PopupMenuItem(value: 'claude', child: Text('claude (Claude Code)')),
+                            PopupMenuItem(value: 'codex', child: Text('codex (Codex CLI)')),
+                            PopupMenuItem(value: 'antigravity', child: Text('antigravity (agy)')),
+                            PopupMenuItem(value: 'grok-build', child: Text('grok-build (grok)')),
+                          ],
+                          child: _InlineLauncherChip(
+                            label: agentName,
+                            color: agentCol,
+                            highlighted: true,
                           ),
                         ),
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: AppTheme.bg,
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: AppTheme.border),
-                          ),
-                          child: Text(
-                            permMode,
-                            style: AppTheme.monoStyle.copyWith(fontSize: 10, color: Colors.white60),
+                        PopupMenuButton<String>(
+                          tooltip: 'Select model',
+                          enabled: !tmuxBusy && onUpdateLauncher != null,
+                          color: AppTheme.surfaceElevated,
+                          onSelected: (val) {
+                            if (val == '__custom__') {
+                              _promptCustomModel(context, role.launcher.model);
+                            } else {
+                              onUpdateLauncher?.call(role.launcher.copyWith(model: val));
+                            }
+                          },
+                          itemBuilder: (_) {
+                            final presets = _modelPresetsForAgent(agentName);
+                            final cur = role.launcher.model;
+                            return [
+                              const PopupMenuItem(value: '', child: Text('Default (CLI)')),
+                              for (final m in presets) PopupMenuItem(value: m, child: Text(m)),
+                              if (cur.isNotEmpty && !presets.contains(cur))
+                                PopupMenuItem(value: cur, child: Text('$cur (custom)')),
+                              const PopupMenuDivider(),
+                              const PopupMenuItem(value: '__custom__', child: Text('Custom model...')),
+                            ];
+                          },
+                          child: _InlineLauncherChip(
+                            label: role.launcher.model.isEmpty ? 'model: default' : role.launcher.model,
+                            color: role.launcher.model.isEmpty ? Colors.white60 : AppTheme.cyan,
+                            maxWidth: 122,
                           ),
                         ),
-                        const Spacer(),
+                        PopupMenuButton<String>(
+                          tooltip: 'Select reasoning effort',
+                          enabled: !tmuxBusy && onUpdateLauncher != null,
+                          color: AppTheme.surfaceElevated,
+                          onSelected: (val) => onUpdateLauncher?.call(role.launcher.copyWith(effort: val)),
+                          itemBuilder: (_) => const [
+                            PopupMenuItem(value: '', child: Text('effort: default')),
+                            PopupMenuItem(value: 'low', child: Text('low')),
+                            PopupMenuItem(value: 'medium', child: Text('medium')),
+                            PopupMenuItem(value: 'high', child: Text('high')),
+                            PopupMenuItem(value: 'xhigh', child: Text('xhigh')),
+                            PopupMenuItem(value: 'max', child: Text('max')),
+                          ],
+                          child: _InlineLauncherChip(
+                            label: role.launcher.effort.isEmpty ? 'effort: default' : 'effort: ${role.launcher.effort}',
+                            color: role.launcher.effort.isEmpty ? Colors.white60 : AppTheme.gold,
+                          ),
+                        ),
                         if (tRunning)
                           const StatusBadge(label: 'TMUX LIVE', color: AppTheme.emerald, dot: true)
                         else if (tDead)
@@ -1163,7 +1308,7 @@ class _RoleEditorDialogState extends State<_RoleEditorDialog> {
   late String _permissionMode;
   late String _effort;
 
-  static const _agents = ['claude', 'codex', 'antigravity'];
+  static const _agents = ['claude', 'codex', 'antigravity', 'grok-build'];
   static const _efforts = ['', 'low', 'medium', 'high', 'xhigh', 'max'];
 
   @override
@@ -1341,6 +1486,7 @@ class _RoleEditorDialogState extends State<_RoleEditorDialog> {
                           DropdownMenuItem(value: 'claude', child: Text('Claude Code (claude)')),
                           DropdownMenuItem(value: 'codex', child: Text('Codex (codex)')),
                           DropdownMenuItem(value: 'antigravity', child: Text('Antigravity (agy)')),
+                          DropdownMenuItem(value: 'grok-build', child: Text('Grok Build (grok)')),
                         ],
                         onChanged: (v) {
                           if (v == null) return;
@@ -1937,6 +2083,53 @@ class _PathBrowserDialogState extends ConsumerState<_PathBrowserDialog> {
           label: Text('Apply (${_selected.length})'),
         ),
       ],
+    );
+  }
+}
+
+class _InlineLauncherChip extends StatelessWidget {
+  final String label;
+  final Color color;
+  final bool highlighted;
+  final double? maxWidth;
+
+  const _InlineLauncherChip({
+    required this.label,
+    required this.color,
+    this.highlighted = false,
+    this.maxWidth,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final textWidget = Text(
+      label,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: AppTheme.monoStyle.copyWith(
+        fontSize: 10,
+        fontWeight: highlighted ? FontWeight.w700 : FontWeight.w500,
+        color: color,
+      ),
+    );
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: highlighted ? color.withValues(alpha: 0.14) : AppTheme.bg,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: highlighted ? color.withValues(alpha: 0.45) : AppTheme.border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (maxWidth != null)
+            ConstrainedBox(constraints: BoxConstraints(maxWidth: maxWidth!), child: textWidget)
+          else
+            textWidget,
+          const SizedBox(width: 2),
+          Icon(Icons.arrow_drop_down, size: 13, color: color),
+        ],
+      ),
     );
   }
 }

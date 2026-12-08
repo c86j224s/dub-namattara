@@ -132,7 +132,7 @@ type RoleScope struct {
 }
 
 type RoleLauncher struct {
-	Agent          string `json:"agent,omitempty"`           // "claude" (default) | "codex" | "antigravity"
+	Agent          string `json:"agent,omitempty"`           // "claude" (default) | "codex" | "antigravity" | "grok-build"
 	Model          string `json:"model,omitempty"`           // optional model name/alias
 	Effort         string `json:"effort,omitempty"`          // optional effort level (low|medium|high|xhigh|max)
 	PermissionMode string `json:"permission_mode,omitempty"` // "unattended" (default) | "safe" | "auto" | "full-danger"

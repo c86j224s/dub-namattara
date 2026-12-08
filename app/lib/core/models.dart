@@ -123,6 +123,23 @@ class RoleLauncher {
     this.lastSessionId = '',
   });
 
+  RoleLauncher copyWith({
+    String? agent,
+    String? model,
+    String? effort,
+    String? permissionMode,
+    String? workdir,
+    String? lastSessionId,
+  }) =>
+      RoleLauncher(
+        agent: agent ?? this.agent,
+        model: model ?? this.model,
+        effort: effort ?? this.effort,
+        permissionMode: permissionMode ?? this.permissionMode,
+        workdir: workdir ?? this.workdir,
+        lastSessionId: lastSessionId ?? this.lastSessionId,
+      );
+
   factory RoleLauncher.fromJson(Map<String, dynamic>? j) {
     if (j == null) return const RoleLauncher();
     final rawAgent = (j['agent'] as String? ?? '').trim();

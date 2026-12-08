@@ -164,6 +164,8 @@ func normalizeAgent(raw string) string {
 		return "codex"
 	case "antigravity", "agy":
 		return "antigravity"
+	case "grok", "grok-build", "grok_build":
+		return "grok-build"
 	default:
 		return strings.ToLower(strings.TrimSpace(raw))
 	}
@@ -269,8 +271,10 @@ func BuildAgentCommand(mcpBaseURL string, proj domain.Project, role domain.Role,
 		clientType = string(domain.ClientCodex)
 	case "antigravity":
 		clientType = string(domain.ClientAntigravity)
+	case "grok-build":
+		clientType = string(domain.ClientGrokBuild)
 	default:
-		return "", "", fmt.Errorf("%w: unsupported agent %q (expected claude, codex, or antigravity)", domain.ErrInvalidInput, role.Launcher.Agent)
+		return "", "", fmt.Errorf("%w: unsupported agent %q (expected claude, codex, antigravity, or grok-build)", domain.ErrInvalidInput, role.Launcher.Agent)
 	}
 
 	u, err := url.Parse(baseURL)
@@ -430,6 +434,46 @@ func BuildAgentCommand(mcpBaseURL string, proj domain.Project, role domain.Role,
 		agyParts = append(agyParts, permFlags...)
 		agyParts = append(agyParts, "-i", shellQuote(prompt))
 		return mcpPrefix + " && " + strings.Join(agyParts, " "), outSessionID, nil
+
+	case "grok-build":
+		var permFlags []string
+		switch perm {
+		case "safe":
+			permFlags = []string{"--permission-mode", "acceptEdits"}
+		case "auto":
+			permFlags = []string{"--permission-mode", "auto"}
+		default: // unattended / full-danger
+			permFlags = []string{"--permission-mode", "bypassPermissions", "--always-approve"}
+		}
+
+		mcpPrefix := fmt.Sprintf("{ grok mcp list 2>/dev/null | grep -q 'dub-namattara' || grok mcp add --transport http dub-namattara %s; }", shellQuote(baseURL))
+		grokParts := []string{"grok"}
+		var outSessionID string
+		if resume {
+			if lastID != "" {
+				grokParts = append(grokParts, "--resume", shellQuote(lastID))
+				outSessionID = lastID
+			} else {
+				grokParts = append(grokParts, "--continue")
+			}
+		} else {
+			sessID := strings.TrimSpace(assignedSessionID)
+			if sessID == "" {
+				sessID = uuid.NewString()
+			}
+			grokParts = append(grokParts, "--session-id", shellQuote(sessID))
+			outSessionID = sessID
+		}
+		grokParts = append(grokParts, "--cwd", shellQuote(workdir))
+		if model != "" {
+			grokParts = append(grokParts, "--model", shellQuote(model))
+		}
+		if effort != "" {
+			grokParts = append(grokParts, "--reasoning-effort", shellQuote(effort))
+		}
+		grokParts = append(grokParts, permFlags...)
+		grokParts = append(grokParts, shellQuote(prompt))
+		return mcpPrefix + " && " + strings.Join(grokParts, " "), outSessionID, nil
 	}
 
 	return "", "", nil
