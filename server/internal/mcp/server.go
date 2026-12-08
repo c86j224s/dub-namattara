@@ -1,0 +1,225 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"sync"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"dub-namattara/server/internal/domain"
+	"dub-namattara/server/internal/service"
+)
+
+type connectHints struct {
+	Project     string
+	Role        string
+	ClientType  string
+	ClientLabel string
+}
+
+type sessionState struct {
+	mu           sync.Mutex
+	hints        connectHints
+	autoAttempt  bool
+	projectID    string
+	projectSlug  string
+	roleID       string
+	roleSlug     string
+	agentSessID  string
+	clientType   string
+	clientLabel  string
+}
+
+type Server struct {
+	svc     *service.Service
+	handler *mcp.StreamableHTTPHandler
+}
+
+func New(svc *service.Service) *Server {
+	s := &Server{svc: svc}
+	s.handler = mcp.NewStreamableHTTPHandler(func(req *http.Request) *mcp.Server {
+		hints := extractHints(req)
+		return s.newBoundMCPServer(hints)
+	}, &mcp.StreamableHTTPOptions{
+		JSONResponse: false,
+	})
+	return s
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.handler.ServeHTTP(w, r)
+}
+
+func extractHints(req *http.Request) connectHints {
+	q := req.URL.Query()
+	firstNonEmpty := func(vals ...string) string {
+		for _, v := range vals {
+			if strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		}
+		return ""
+	}
+	return connectHints{
+		Project:     firstNonEmpty(q.Get("project"), req.Header.Get("X-Project")),
+		Role:        firstNonEmpty(q.Get("role"), req.Header.Get("X-Role")),
+		ClientType:  firstNonEmpty(q.Get("client"), req.Header.Get("X-Client-Type")),
+		ClientLabel: firstNonEmpty(q.Get("label"), req.Header.Get("X-Client-Label")),
+	}
+}
+
+func inferClientType(explicit, hint string, req *mcp.CallToolRequest) string {
+	for _, cand := range []string{explicit, hint} {
+		if v := strings.TrimSpace(cand); v != "" {
+			return v
+		}
+	}
+	if req != nil && req.GetExtra() != nil {
+		if v := strings.TrimSpace(req.GetExtra().Header.Get("X-Client-Type")); v != "" {
+			return v
+		}
+	}
+	if req != nil {
+		if info := req.ClientInfo(); info != nil {
+			name := strings.ToLower(strings.TrimSpace(info.Name))
+			switch {
+			case strings.Contains(name, "claude"):
+				return string(domain.ClientClaudeCode)
+			case strings.Contains(name, "codex"):
+				return string(domain.ClientCodex)
+			case strings.Contains(name, "grok"):
+				return string(domain.ClientGrokBuild)
+			case strings.Contains(name, "antigravity"), strings.Contains(name, "agy"):
+				return string(domain.ClientAntigravity)
+			}
+		}
+	}
+	return string(domain.ClientCustom)
+}
+
+func (s *Server) newBoundMCPServer(hints connectHints) *mcp.Server {
+	state := &sessionState{hints: hints}
+	srv := mcp.NewServer(&mcp.Implementation{
+		Name:    "dub-namattara",
+		Version: "0.1.0",
+	}, &mcp.ServerOptions{
+		Instructions: "Central multi-agent coordination MCP server. Start with workspace_overview and inbox_list; attach to a project/role with role_attach if not already bound via URL query params.",
+	})
+	s.registerTools(srv, state)
+	return srv
+}
+
+type resolvedBinding struct {
+	ProjectID   string
+	ProjectSlug string
+	RoleID      string
+	RoleSlug    string
+	SessionID   string
+	ClientType  string
+}
+
+// resolveBinding ensures the session is attached (auto-attaching from URL/header hints on first use if provided)
+// and verifies the session hasn't been detached by the operator.
+func (s *Server) resolveBinding(ctx context.Context, req *mcp.CallToolRequest, state *sessionState, projectOverride string) (resolvedBinding, error) {
+	state.mu.Lock()
+	if state.agentSessID == "" && !state.autoAttempt && state.hints.Project != "" && state.hints.Role != "" {
+		state.autoAttempt = true
+		mcpSessID := ""
+		if req != nil && req.Session != nil {
+			mcpSessID = req.Session.ID()
+		}
+		cType := inferClientType("", state.hints.ClientType, req)
+		proj, role, sess, err := s.svc.AttachSession(ctx, service.AttachSessionInput{
+			Project:      state.hints.Project,
+			Role:         state.hints.Role,
+			MCPSessionID: mcpSessID,
+			ClientType:   cType,
+			ClientLabel:  state.hints.ClientLabel,
+			AutoCreate:   true,
+		})
+		if err == nil {
+			state.projectID = proj.ID
+			state.projectSlug = proj.Slug
+			state.roleID = role.ID
+			state.roleSlug = role.Slug
+			state.agentSessID = sess.ID
+			state.clientType = string(sess.ClientType)
+			state.clientLabel = sess.ClientLabel
+		}
+	}
+	b := resolvedBinding{
+		ProjectID:   state.projectID,
+		ProjectSlug: state.projectSlug,
+		RoleID:      state.roleID,
+		RoleSlug:    state.roleSlug,
+		SessionID:   state.agentSessID,
+		ClientType:  state.clientType,
+	}
+	state.mu.Unlock()
+
+	if b.SessionID != "" {
+		if _, err := s.svc.CheckSessionActive(ctx, b.SessionID); err != nil {
+			if errors.Is(err, domain.ErrSessionDetached) {
+				state.mu.Lock()
+				state.agentSessID = ""
+				state.roleID = ""
+				state.roleSlug = ""
+				state.mu.Unlock()
+				return resolvedBinding{}, errors.New("your session was detached from this role; call role_attach to re-attach")
+			}
+			return resolvedBinding{}, err
+		}
+	}
+
+	if projectOverride == "" && b.ProjectID == "" {
+		state.mu.Lock()
+		hintProj := state.hints.Project
+		state.mu.Unlock()
+		if hintProj != "" {
+			projectOverride = hintProj
+		}
+	}
+	if projectOverride != "" {
+		proj, err := s.svc.ResolveProject(ctx, projectOverride)
+		if err != nil {
+			return resolvedBinding{}, err
+		}
+		if proj.ID != b.ProjectID {
+			b.ProjectID = proj.ID
+			b.ProjectSlug = proj.Slug
+			// Different project than bound session: act without cross-project session ID
+			b.RoleID = ""
+			b.RoleSlug = ""
+			b.SessionID = ""
+		}
+	}
+	if b.ProjectID == "" {
+		return resolvedBinding{}, domain.ErrUnboundSession
+	}
+	return b, nil
+}
+
+func (s *Server) respond(ctx context.Context, b resolvedBinding, payload map[string]any) (*mcp.CallToolResult, any, error) {
+	if b.ProjectID != "" && b.RoleID != "" {
+		if inbox, err := s.svc.GetUnreadInboxSummary(ctx, b.ProjectID, b.RoleID); err == nil && inbox.UnreadCount > 0 {
+			payload["_inbox"] = inbox
+		}
+	}
+	if b.RoleSlug != "" {
+		payload["_actor"] = map[string]any{
+			"project":    b.ProjectSlug,
+			"role":       b.RoleSlug,
+			"session_id": b.SessionID,
+		}
+	}
+	raw, _ := json.Marshal(payload)
+	return &mcp.CallToolResult{
+		Content: []mcp.Content{
+			&mcp.TextContent{Text: string(raw)},
+		},
+	}, nil, nil
+}

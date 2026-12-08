@@ -1,0 +1,369 @@
+package service
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strings"
+
+	"dub-namattara/server/internal/domain"
+)
+
+type CreateBlackboardPostInput struct {
+	ProjectID      string
+	ParentPostID   string
+	Title          string
+	Content        string
+	Pinned         bool
+	Tags           []string
+	ActorRoleID    string
+	ActorSessionID string
+}
+
+func (s *Service) CreateBlackboardPost(ctx context.Context, in CreateBlackboardPostInput) (domain.BlackboardPost, error) {
+	proj, err := s.ResolveProject(ctx, in.ProjectID)
+	if err != nil {
+		return domain.BlackboardPost{}, err
+	}
+	if strings.TrimSpace(in.Content) == "" {
+		return domain.BlackboardPost{}, fmt.Errorf("%w: content is required", domain.ErrInvalidInput)
+	}
+	actor, err := s.resolveActor(ctx, proj.ID, in.ActorRoleID, in.ActorSessionID)
+	if err != nil {
+		return domain.BlackboardPost{}, err
+	}
+
+	now := nowUTC()
+	post := domain.BlackboardPost{
+		ID:            newID(),
+		ProjectID:     proj.ID,
+		AuthorRoleID:  actor.RoleID,
+		AuthorSlug:    actor.RoleSlug,
+		AuthorSession: actor.SessionID,
+		ParentPostID:  strings.TrimSpace(in.ParentPostID),
+		Title:         strings.TrimSpace(in.Title),
+		Content:       strings.TrimSpace(in.Content),
+		Pinned:        in.Pinned,
+		Tags:          in.Tags,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	pinnedInt := 0
+	if post.Pinned {
+		pinnedInt = 1
+	}
+	_, err = s.db.ExecContext(ctx,
+		`INSERT INTO blackboard_posts (id, project_id, author_role_id, author_session_id, parent_post_id, title, content, pinned, tags_json, created_at, updated_at)
+		 VALUES (?, ?, NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?, ?, ?)`,
+		post.ID, post.ProjectID, post.AuthorRoleID, post.AuthorSession, post.ParentPostID,
+		post.Title, post.Content, pinnedInt, marshalJSON(post.Tags, "[]"), formatTime(now), formatTime(now),
+	)
+	if err != nil {
+		return domain.BlackboardPost{}, err
+	}
+
+	s.recordActivity(ctx, proj.ID, actor, "blackboard.posted", "blackboard_post", post.ID, false,
+		fmt.Sprintf("Blackboard post by @%s", post.AuthorSlug), map[string]any{"pinned": post.Pinned, "title": post.Title})
+	_ = s.createMentionsFromText(ctx, proj.ID, actor, "blackboard", post.ID, post.Title+"\n"+post.Content)
+	return post, nil
+}
+
+func (s *Service) SetBlackboardPin(ctx context.Context, projectID, postID string, pinned bool, actorRoleID, actorSessID string) error {
+	proj, err := s.ResolveProject(ctx, projectID)
+	if err != nil {
+		return err
+	}
+	actor, err := s.resolveActor(ctx, proj.ID, actorRoleID, actorSessID)
+	if err != nil {
+		return err
+	}
+	pInt := 0
+	if pinned {
+		pInt = 1
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE blackboard_posts SET pinned = ?, updated_at = ? WHERE id = ? AND project_id = ?`,
+		pInt, formatTime(nowUTC()), postID, proj.ID,
+	)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: blackboard post %s", domain.ErrNotFound, postID)
+	}
+	s.recordActivity(ctx, proj.ID, actor, "blackboard.pinned", "blackboard_post", postID, false,
+		fmt.Sprintf("Blackboard post pinned=%v", pinned), nil)
+	return nil
+}
+
+func (s *Service) ListBlackboardPosts(ctx context.Context, projectID string, pinnedOnly bool, limit int) ([]domain.BlackboardPost, error) {
+	proj, err := s.ResolveProject(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	q := `SELECT b.id, b.project_id, b.author_role_id, r.slug, b.author_session_id, b.parent_post_id, b.title, b.content, b.pinned, b.tags_json, b.created_at, b.updated_at
+	      FROM blackboard_posts b LEFT JOIN roles r ON r.id = b.author_role_id WHERE b.project_id = ?`
+	args := []any{proj.ID}
+	if pinnedOnly {
+		q += ` AND b.pinned = 1`
+	}
+	q += ` ORDER BY b.pinned DESC, b.created_at DESC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.BlackboardPost, 0)
+	for rows.Next() {
+		var p domain.BlackboardPost
+		var aID, aSlug, aSess, parent sql.NullString
+		var pinnedInt int
+		var tagsRaw, ca, ua string
+		if err := rows.Scan(&p.ID, &p.ProjectID, &aID, &aSlug, &aSess, &parent, &p.Title, &p.Content, &pinnedInt, &tagsRaw, &ca, &ua); err != nil {
+			return nil, err
+		}
+		p.AuthorRoleID = aID.String
+		p.AuthorSlug = aSlug.String
+		p.AuthorSession = aSess.String
+		p.ParentPostID = parent.String
+		p.Pinned = pinnedInt == 1
+		unmarshalJSON(tagsRaw, &p.Tags)
+		p.CreatedAt = parseTime(ca)
+		p.UpdatedAt = parseTime(ua)
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+type SendMentionInput struct {
+	ProjectID      string
+	TargetRole     string
+	Message        string
+	SourceType     string
+	SourceID       string
+	ActorRoleID    string
+	ActorSessionID string
+}
+
+func (s *Service) SendMention(ctx context.Context, in SendMentionInput) error {
+	proj, err := s.ResolveProject(ctx, in.ProjectID)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(in.TargetRole) == "" || strings.TrimSpace(in.Message) == "" {
+		return fmt.Errorf("%w: target_role and message are required", domain.ErrInvalidInput)
+	}
+	actor, err := s.resolveActor(ctx, proj.ID, in.ActorRoleID, in.ActorSessionID)
+	if err != nil {
+		return err
+	}
+	srcType := strings.TrimSpace(in.SourceType)
+	if srcType == "" {
+		srcType = "direct"
+	}
+	target := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(in.TargetRole), "@"))
+	if target != "all" {
+		if _, err := s.GetRole(ctx, proj.ID, target); err != nil {
+			return err
+		}
+	}
+	return s.createMentionBySlug(ctx, proj.ID, actor, target, srcType, in.SourceID, strings.TrimSpace(in.Message))
+}
+
+func (s *Service) ListMentions(ctx context.Context, projectID, targetRoleOrSlug, status string, limit int) ([]domain.Mention, error) {
+	proj, err := s.ResolveProject(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	q := `SELECT m.id, m.project_id, m.target_role_id, tr.slug, m.from_role_id, fr.slug, m.from_session_id,
+	             m.source_type, m.source_id, m.message, m.status, m.handled_by_session_id, m.created_at, m.updated_at
+	      FROM mentions m
+	      JOIN roles tr ON tr.id = m.target_role_id
+	      LEFT JOIN roles fr ON fr.id = m.from_role_id
+	      WHERE m.project_id = ?`
+	args := []any{proj.ID}
+	if strings.TrimSpace(targetRoleOrSlug) != "" {
+		r, err := s.GetRole(ctx, proj.ID, targetRoleOrSlug)
+		if err != nil {
+			return nil, err
+		}
+		q += ` AND m.target_role_id = ?`
+		args = append(args, r.ID)
+	}
+	if strings.TrimSpace(status) != "" {
+		q += ` AND m.status = ?`
+		args = append(args, status)
+	}
+	q += ` ORDER BY m.created_at DESC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.Mention, 0)
+	for rows.Next() {
+		var m domain.Mention
+		var fID, fSlug, fSess, hSess sql.NullString
+		var st, ca, ua string
+		if err := rows.Scan(&m.ID, &m.ProjectID, &m.TargetRoleID, &m.TargetRoleSlug, &fID, &fSlug, &fSess,
+			&m.SourceType, &m.SourceID, &m.Message, &st, &hSess, &ca, &ua); err != nil {
+			return nil, err
+		}
+		m.FromRoleID = fID.String
+		m.FromRoleSlug = fSlug.String
+		m.FromSessionID = fSess.String
+		m.Status = domain.MentionStatus(st)
+		m.HandledBySessionID = hSess.String
+		m.CreatedAt = parseTime(ca)
+		m.UpdatedAt = parseTime(ua)
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func (s *Service) UpdateMentionStatus(ctx context.Context, projectID, mentionID string, status domain.MentionStatus, replyText, actorRoleID, actorSessID string) (domain.Mention, error) {
+	proj, err := s.ResolveProject(ctx, projectID)
+	if err != nil {
+		return domain.Mention{}, err
+	}
+	actor, err := s.resolveActor(ctx, proj.ID, actorRoleID, actorSessID)
+	if err != nil {
+		return domain.Mention{}, err
+	}
+	if status != domain.MentionAcked && status != domain.MentionResolved && status != domain.MentionUnread {
+		return domain.Mention{}, fmt.Errorf("%w: invalid mention status %q", domain.ErrInvalidInput, status)
+	}
+
+	var fromRoleID, fromRoleSlug string
+	var fID, fSlug sql.NullString
+	err = s.db.QueryRowContext(ctx,
+		`SELECT m.from_role_id, r.slug FROM mentions m LEFT JOIN roles r ON r.id = m.from_role_id WHERE m.id = ? AND m.project_id = ?`,
+		mentionID, proj.ID,
+	).Scan(&fID, &fSlug)
+	if err == sql.ErrNoRows {
+		return domain.Mention{}, fmt.Errorf("%w: mention %s", domain.ErrNotFound, mentionID)
+	}
+	if err != nil {
+		return domain.Mention{}, err
+	}
+	fromRoleID = fID.String
+	fromRoleSlug = fSlug.String
+
+	now := nowUTC()
+	_, err = s.db.ExecContext(ctx,
+		`UPDATE mentions SET status = ?, handled_by_session_id = NULLIF(?, ''), updated_at = ? WHERE id = ? AND project_id = ?`,
+		string(status), actor.SessionID, formatTime(now), mentionID, proj.ID,
+	)
+	if err != nil {
+		return domain.Mention{}, err
+	}
+
+	if strings.TrimSpace(replyText) != "" && fromRoleID != "" && fromRoleID != actor.RoleID {
+		_ = s.insertMention(ctx, proj.ID, actor, fromRoleID, fromRoleSlug, "direct", mentionID, strings.TrimSpace(replyText))
+	}
+
+	var m domain.Mention
+	var mfID, mfSlug, mfSess, mhSess sql.NullString
+	var st, ca, ua string
+	err = s.db.QueryRowContext(ctx,
+		`SELECT m.id, m.project_id, m.target_role_id, tr.slug, m.from_role_id, fr.slug, m.from_session_id,
+		        m.source_type, m.source_id, m.message, m.status, m.handled_by_session_id, m.created_at, m.updated_at
+		 FROM mentions m
+		 JOIN roles tr ON tr.id = m.target_role_id
+		 LEFT JOIN roles fr ON fr.id = m.from_role_id
+		 WHERE m.id = ?`,
+		mentionID,
+	).Scan(&m.ID, &m.ProjectID, &m.TargetRoleID, &m.TargetRoleSlug, &mfID, &mfSlug, &mfSess,
+		&m.SourceType, &m.SourceID, &m.Message, &st, &mhSess, &ca, &ua)
+	if err != nil {
+		return domain.Mention{}, err
+	}
+	m.FromRoleID = mfID.String
+	m.FromRoleSlug = mfSlug.String
+	m.FromSessionID = mfSess.String
+	m.Status = domain.MentionStatus(st)
+	m.HandledBySessionID = mhSess.String
+	m.CreatedAt = parseTime(ca)
+	m.UpdatedAt = parseTime(ua)
+
+	s.recordActivity(ctx, proj.ID, actor, "mention."+string(status), "mention", m.ID, false,
+		fmt.Sprintf("Mention %s by @%s", status, actor.RoleSlug), nil)
+	return m, nil
+}
+
+func (s *Service) GetUnreadInboxSummary(ctx context.Context, projectID, roleID string) (domain.InboxSummary, error) {
+	if projectID == "" || roleID == "" {
+		return domain.InboxSummary{}, nil
+	}
+	var count int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM mentions WHERE project_id = ? AND target_role_id = ? AND status = 'unread'`,
+		projectID, roleID,
+	).Scan(&count); err != nil {
+		return domain.InboxSummary{}, err
+	}
+	if count == 0 {
+		return domain.InboxSummary{UnreadCount: 0}, nil
+	}
+	latest, err := s.ListMentions(ctx, projectID, roleID, string(domain.MentionUnread), 5)
+	if err != nil {
+		return domain.InboxSummary{}, err
+	}
+	return domain.InboxSummary{
+		UnreadCount: count,
+		Latest:      latest,
+	}, nil
+}
+
+func (s *Service) ListActivity(ctx context.Context, projectID string, crossDomainOnly bool, limit int) ([]domain.ActivityEvent, error) {
+	proj, err := s.ResolveProject(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	q := `SELECT e.id, e.project_id, e.actor_role_id, r.slug, e.actor_session_id, e.client_type,
+	             e.action, e.target_type, e.target_id, e.cross_domain, e.summary, e.payload_json, e.created_at
+	      FROM activity_events e LEFT JOIN roles r ON r.id = e.actor_role_id WHERE e.project_id = ?`
+	if crossDomainOnly {
+		q += ` AND e.cross_domain = 1`
+	}
+	q += ` ORDER BY e.created_at DESC LIMIT ?`
+
+	rows, err := s.db.QueryContext(ctx, q, proj.ID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.ActivityEvent, 0)
+	for rows.Next() {
+		var ev domain.ActivityEvent
+		var rID, rSlug, sID sql.NullString
+		var cType, payloadRaw, ca string
+		var crossInt int
+		if err := rows.Scan(&ev.ID, &ev.ProjectID, &rID, &rSlug, &sID, &cType,
+			&ev.Action, &ev.TargetType, &ev.TargetID, &crossInt, &ev.Summary, &payloadRaw, &ca); err != nil {
+			return nil, err
+		}
+		ev.ActorRoleID = rID.String
+		ev.ActorRoleSlug = rSlug.String
+		ev.ActorSessionID = sID.String
+		ev.ClientType = domain.ClientType(cType)
+		ev.CrossDomain = crossInt == 1
+		unmarshalJSON(payloadRaw, &ev.Payload)
+		ev.CreatedAt = parseTime(ca)
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}

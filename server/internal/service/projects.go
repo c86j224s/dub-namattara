@@ -1,0 +1,180 @@
+package service
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strings"
+
+	"dub-namattara/server/internal/domain"
+)
+
+type CreateProjectInput struct {
+	Slug        string `json:"slug"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
+func (s *Service) CreateProject(ctx context.Context, in CreateProjectInput) (domain.Project, domain.Role, error) {
+	slug := normalizeSlug(in.Slug)
+	if slug == "" {
+		slug = normalizeSlug(in.Name)
+	}
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		name = slug
+	}
+	if slug == "" {
+		return domain.Project{}, domain.Role{}, fmt.Errorf("%w: project slug or name is required", domain.ErrInvalidInput)
+	}
+
+	now := nowUTC()
+	proj := domain.Project{
+		ID:          newID(),
+		Slug:        slug,
+		Name:        name,
+		Description: strings.TrimSpace(in.Description),
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	humanRole := domain.Role{
+		ID:          newID(),
+		ProjectID:   proj.ID,
+		Slug:        "human",
+		Name:        "Human Operator",
+		Description: "Project owner / human participant",
+		Scope:       domain.RoleScope{Tags: []string{"oversight", "decisions"}},
+		IsHuman:     true,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return domain.Project{}, domain.Role{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	_, err = tx.ExecContext(ctx,
+		`INSERT INTO projects (id, slug, name, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		proj.ID, proj.Slug, proj.Name, proj.Description, formatTime(now), formatTime(now),
+	)
+	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			return domain.Project{}, domain.Role{}, fmt.Errorf("%w: project slug %q already exists", domain.ErrConflict, proj.Slug)
+		}
+		return domain.Project{}, domain.Role{}, err
+	}
+
+	_, err = tx.ExecContext(ctx,
+		`INSERT INTO roles (id, project_id, slug, name, description, scope_json, is_human, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+		humanRole.ID, humanRole.ProjectID, humanRole.Slug, humanRole.Name, humanRole.Description,
+		marshalJSON(humanRole.Scope, "{}"), formatTime(now), formatTime(now),
+	)
+	if err != nil {
+		return domain.Project{}, domain.Role{}, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return domain.Project{}, domain.Role{}, err
+	}
+
+	s.recordActivity(ctx, proj.ID, Actor{RoleID: humanRole.ID, RoleSlug: humanRole.Slug, ClientType: domain.ClientHuman},
+		"project.created", "project", proj.ID, false, fmt.Sprintf("Project %q created", proj.Name), nil)
+
+	return proj, humanRole, nil
+}
+
+func (s *Service) ListProjects(ctx context.Context) ([]domain.Project, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, slug, name, description, created_at, updated_at FROM projects ORDER BY created_at DESC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]domain.Project, 0)
+	for rows.Next() {
+		var p domain.Project
+		var ca, ua string
+		if err := rows.Scan(&p.ID, &p.Slug, &p.Name, &p.Description, &ca, &ua); err != nil {
+			return nil, err
+		}
+		p.CreatedAt = parseTime(ca)
+		p.UpdatedAt = parseTime(ua)
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Service) ResolveProject(ctx context.Context, idOrSlug string) (domain.Project, error) {
+	key := strings.TrimSpace(idOrSlug)
+	if key == "" {
+		return domain.Project{}, fmt.Errorf("%w: project identifier is required", domain.ErrInvalidInput)
+	}
+	var p domain.Project
+	var ca, ua string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, slug, name, description, created_at, updated_at FROM projects WHERE id = ? OR slug = ?`,
+		key, normalizeSlug(key),
+	).Scan(&p.ID, &p.Slug, &p.Name, &p.Description, &ca, &ua)
+	if err == sql.ErrNoRows {
+		return domain.Project{}, fmt.Errorf("%w: project %q", domain.ErrNotFound, idOrSlug)
+	}
+	if err != nil {
+		return domain.Project{}, err
+	}
+	p.CreatedAt = parseTime(ca)
+	p.UpdatedAt = parseTime(ua)
+	return p, nil
+}
+
+func (s *Service) GetWorkspaceOverview(ctx context.Context, projectID string) (domain.WorkspaceOverview, error) {
+	proj, err := s.ResolveProject(ctx, projectID)
+	if err != nil {
+		return domain.WorkspaceOverview{}, err
+	}
+	roles, err := s.ListRoles(ctx, proj.ID)
+	if err != nil {
+		return domain.WorkspaceOverview{}, err
+	}
+	posts, err := s.ListBlackboardPosts(ctx, proj.ID, true, 10)
+	if err != nil {
+		return domain.WorkspaceOverview{}, err
+	}
+	nodes, _, err := s.ListDAG(ctx, proj.ID, "", "", "")
+	if err != nil {
+		return domain.WorkspaceOverview{}, err
+	}
+	stats := map[string]int{
+		"todo": 0, "ready": 0, "in_progress": 0, "blocked": 0, "done": 0, "cancelled": 0,
+	}
+	readyNodes := make([]domain.DAGNode, 0)
+	inProgNodes := make([]domain.DAGNode, 0)
+	for _, n := range nodes {
+		stats[string(n.Status)]++
+		switch n.Status {
+		case domain.DAGStatusReady:
+			readyNodes = append(readyNodes, n)
+		case domain.DAGStatusInProgress:
+			inProgNodes = append(inProgNodes, n)
+		}
+	}
+
+	var kCount, staleCount, unreadCount int
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM knowledge_nodes WHERE project_id = ? AND status != 'superseded'`, proj.ID).Scan(&kCount)
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM knowledge_nodes WHERE project_id = ? AND status = 'stale'`, proj.ID).Scan(&staleCount)
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM mentions WHERE project_id = ? AND status = 'unread'`, proj.ID).Scan(&unreadCount)
+
+	return domain.WorkspaceOverview{
+		Project:         proj,
+		Roles:           roles,
+		PinnedPosts:     posts,
+		DAGStats:        stats,
+		ReadyNodes:      readyNodes,
+		InProgressNodes: inProgNodes,
+		KnowledgeCount:  kCount,
+		StaleCount:      staleCount,
+		UnreadMentions:  unreadCount,
+	}, nil
+}

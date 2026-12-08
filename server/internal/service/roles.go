@@ -1,0 +1,356 @@
+package service
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strings"
+
+	"dub-namattara/server/internal/domain"
+)
+
+type UpsertRoleInput struct {
+	ProjectID   string
+	RoleID      string
+	Slug        string
+	Name        string
+	Description string
+	Scope       domain.RoleScope
+	ActorRoleID string
+	ActorSessID string
+}
+
+func (s *Service) UpsertRole(ctx context.Context, in UpsertRoleInput) (domain.Role, error) {
+	proj, err := s.ResolveProject(ctx, in.ProjectID)
+	if err != nil {
+		return domain.Role{}, err
+	}
+	slug := normalizeSlug(in.Slug)
+	name := strings.TrimSpace(in.Name)
+	if slug == "" && name != "" {
+		slug = normalizeSlug(name)
+	}
+	if name == "" {
+		name = slug
+	}
+	if slug == "" && in.RoleID == "" {
+		return domain.Role{}, fmt.Errorf("%w: role slug is required", domain.ErrInvalidInput)
+	}
+
+	actor, err := s.resolveActor(ctx, proj.ID, in.ActorRoleID, in.ActorSessID)
+	if err != nil {
+		return domain.Role{}, err
+	}
+
+	now := nowUTC()
+	var existingID string
+	if in.RoleID != "" {
+		err = s.db.QueryRowContext(ctx, `SELECT id FROM roles WHERE id = ? AND project_id = ?`, in.RoleID, proj.ID).Scan(&existingID)
+		if err == sql.ErrNoRows {
+			return domain.Role{}, fmt.Errorf("%w: role %s", domain.ErrNotFound, in.RoleID)
+		}
+		if err != nil {
+			return domain.Role{}, err
+		}
+	} else {
+		_ = s.db.QueryRowContext(ctx, `SELECT id FROM roles WHERE project_id = ? AND slug = ?`, proj.ID, slug).Scan(&existingID)
+	}
+
+	if existingID != "" {
+		if name != "" {
+			_, err = s.db.ExecContext(ctx,
+				`UPDATE roles SET name = ?, description = ?, scope_json = ?, updated_at = ? WHERE id = ?`,
+				name, strings.TrimSpace(in.Description), marshalJSON(in.Scope, "{}"), formatTime(now), existingID,
+			)
+		} else {
+			_, err = s.db.ExecContext(ctx,
+				`UPDATE roles SET description = ?, scope_json = ?, updated_at = ? WHERE id = ?`,
+				strings.TrimSpace(in.Description), marshalJSON(in.Scope, "{}"), formatTime(now), existingID,
+			)
+		}
+		if err != nil {
+			return domain.Role{}, err
+		}
+		role, err := s.GetRole(ctx, proj.ID, existingID)
+		if err != nil {
+			return domain.Role{}, err
+		}
+		s.recordActivity(ctx, proj.ID, actor, "role.updated", "role", role.ID, false,
+			fmt.Sprintf("Role @%s updated", role.Slug), nil)
+		return role, nil
+	}
+
+	role := domain.Role{
+		ID:          newID(),
+		ProjectID:   proj.ID,
+		Slug:        slug,
+		Name:        name,
+		Description: strings.TrimSpace(in.Description),
+		Scope:       in.Scope,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	_, err = s.db.ExecContext(ctx,
+		`INSERT INTO roles (id, project_id, slug, name, description, scope_json, is_human, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+		role.ID, role.ProjectID, role.Slug, role.Name, role.Description,
+		marshalJSON(role.Scope, "{}"), formatTime(now), formatTime(now),
+	)
+	if err != nil {
+		return domain.Role{}, err
+	}
+	s.recordActivity(ctx, proj.ID, actor, "role.created", "role", role.ID, false,
+		fmt.Sprintf("Role @%s created", role.Slug), nil)
+	return role, nil
+}
+
+func (s *Service) GetRole(ctx context.Context, projectID, idOrSlug string) (domain.Role, error) {
+	var r domain.Role
+	var scopeRaw, ca, ua string
+	var isHuman int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, project_id, slug, name, description, scope_json, is_human, created_at, updated_at
+		 FROM roles WHERE project_id = ? AND (id = ? OR slug = ?)`,
+		projectID, idOrSlug, normalizeSlug(idOrSlug),
+	).Scan(&r.ID, &r.ProjectID, &r.Slug, &r.Name, &r.Description, &scopeRaw, &isHuman, &ca, &ua)
+	if err == sql.ErrNoRows {
+		return domain.Role{}, fmt.Errorf("%w: role %q", domain.ErrNotFound, idOrSlug)
+	}
+	if err != nil {
+		return domain.Role{}, err
+	}
+	r.IsHuman = isHuman == 1
+	r.CreatedAt = parseTime(ca)
+	r.UpdatedAt = parseTime(ua)
+	unmarshalJSON(scopeRaw, &r.Scope)
+	sessions, err := s.ListSessions(ctx, projectID, r.ID, true)
+	if err == nil {
+		r.Sessions = sessions
+	}
+	return r, nil
+}
+
+func (s *Service) ListRoles(ctx context.Context, projectID string) ([]domain.Role, error) {
+	proj, err := s.ResolveProject(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, project_id, slug, name, description, scope_json, is_human, created_at, updated_at
+		 FROM roles WHERE project_id = ? ORDER BY is_human DESC, slug ASC`,
+		proj.ID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]domain.Role, 0)
+	byID := make(map[string]int)
+	for rows.Next() {
+		var r domain.Role
+		var scopeRaw, ca, ua string
+		var isHuman int
+		if err := rows.Scan(&r.ID, &r.ProjectID, &r.Slug, &r.Name, &r.Description, &scopeRaw, &isHuman, &ca, &ua); err != nil {
+			return nil, err
+		}
+		r.IsHuman = isHuman == 1
+		r.CreatedAt = parseTime(ca)
+		r.UpdatedAt = parseTime(ua)
+		unmarshalJSON(scopeRaw, &r.Scope)
+		r.Sessions = []domain.AgentSession{}
+		byID[r.ID] = len(out)
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	sessions, err := s.ListSessions(ctx, proj.ID, "", true)
+	if err != nil {
+		return nil, err
+	}
+	for _, sess := range sessions {
+		if idx, ok := byID[sess.RoleID]; ok {
+			out[idx].Sessions = append(out[idx].Sessions, sess)
+		}
+	}
+	return out, nil
+}
+
+type AttachSessionInput struct {
+	Project      string
+	Role         string
+	MCPSessionID string
+	ClientType   string
+	ClientLabel  string
+	AutoCreate   bool
+}
+
+func (s *Service) AttachSession(ctx context.Context, in AttachSessionInput) (domain.Project, domain.Role, domain.AgentSession, error) {
+	proj, err := s.ResolveProject(ctx, in.Project)
+	if err != nil {
+		if in.AutoCreate && strings.TrimSpace(in.Project) != "" {
+			proj, _, err = s.CreateProject(ctx, CreateProjectInput{Slug: in.Project, Name: in.Project})
+			if err != nil {
+				return domain.Project{}, domain.Role{}, domain.AgentSession{}, err
+			}
+		} else {
+			return domain.Project{}, domain.Role{}, domain.AgentSession{}, err
+		}
+	}
+
+	role, err := s.GetRole(ctx, proj.ID, in.Role)
+	if err != nil {
+		if in.AutoCreate && strings.TrimSpace(in.Role) != "" {
+			role, err = s.UpsertRole(ctx, UpsertRoleInput{
+				ProjectID: proj.ID,
+				Slug:      in.Role,
+				Name:      in.Role,
+			})
+			if err != nil {
+				return domain.Project{}, domain.Role{}, domain.AgentSession{}, err
+			}
+		} else {
+			return domain.Project{}, domain.Role{}, domain.AgentSession{}, err
+		}
+	}
+
+	now := nowUTC()
+	cType := domain.ValidClientType(in.ClientType)
+	label := strings.TrimSpace(in.ClientLabel)
+	if label == "" {
+		label = string(cType)
+	}
+	sess := domain.AgentSession{
+		ID:           newID(),
+		ProjectID:    proj.ID,
+		RoleID:       role.ID,
+		RoleSlug:     role.Slug,
+		MCPSessionID: in.MCPSessionID,
+		ClientType:   cType,
+		ClientLabel:  label,
+		Status:       domain.SessionActive,
+		AttachedAt:   now,
+		LastSeenAt:   now,
+	}
+
+	_, err = s.db.ExecContext(ctx,
+		`INSERT INTO agent_sessions (id, project_id, role_id, mcp_session_id, client_type, client_label, status, attached_at, last_seen_at)
+		 VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+		sess.ID, sess.ProjectID, sess.RoleID, sess.MCPSessionID, string(sess.ClientType), sess.ClientLabel,
+		formatTime(now), formatTime(now),
+	)
+	if err != nil {
+		return domain.Project{}, domain.Role{}, domain.AgentSession{}, err
+	}
+
+	s.recordActivity(ctx, proj.ID, Actor{RoleID: role.ID, RoleSlug: role.Slug, SessionID: sess.ID, ClientType: sess.ClientType},
+		"session.attached", "agent_session", sess.ID, false,
+		fmt.Sprintf("%s (%s) attached to @%s", sess.ClientLabel, sess.ClientType, role.Slug),
+		map[string]any{"role_slug": role.Slug, "client_type": sess.ClientType, "client_label": sess.ClientLabel},
+	)
+	return proj, role, sess, nil
+}
+
+func (s *Service) DetachSession(ctx context.Context, sessionID string) (domain.AgentSession, error) {
+	var sess domain.AgentSession
+	var aa, ls string
+	var da sql.NullString
+	var cType, status string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT a.id, a.project_id, a.role_id, r.slug, a.mcp_session_id, a.client_type, a.client_label, a.status, a.attached_at, a.last_seen_at, a.detached_at
+		 FROM agent_sessions a JOIN roles r ON r.id = a.role_id WHERE a.id = ?`,
+		sessionID,
+	).Scan(&sess.ID, &sess.ProjectID, &sess.RoleID, &sess.RoleSlug, &sess.MCPSessionID, &cType, &sess.ClientLabel, &status, &aa, &ls, &da)
+	if err == sql.ErrNoRows {
+		return domain.AgentSession{}, fmt.Errorf("%w: session %s", domain.ErrNotFound, sessionID)
+	}
+	if err != nil {
+		return domain.AgentSession{}, err
+	}
+
+	now := nowUTC()
+	_, err = s.db.ExecContext(ctx,
+		`UPDATE agent_sessions SET status = 'detached', detached_at = ? WHERE id = ?`,
+		formatTime(now), sessionID,
+	)
+	if err != nil {
+		return domain.AgentSession{}, err
+	}
+	sess.ClientType = domain.ClientType(cType)
+	sess.Status = domain.SessionDetached
+	sess.AttachedAt = parseTime(aa)
+	sess.LastSeenAt = parseTime(ls)
+	sess.DetachedAt = &now
+
+	s.recordActivity(ctx, sess.ProjectID, Actor{RoleID: sess.RoleID, RoleSlug: sess.RoleSlug, SessionID: sess.ID, ClientType: sess.ClientType},
+		"session.detached", "agent_session", sess.ID, false,
+		fmt.Sprintf("%s detached from @%s", sess.ClientLabel, sess.RoleSlug), nil,
+	)
+	return sess, nil
+}
+
+func (s *Service) ListSessions(ctx context.Context, projectID, roleID string, activeOnly bool) ([]domain.AgentSession, error) {
+	q := `SELECT a.id, a.project_id, a.role_id, r.slug, a.mcp_session_id, a.client_type, a.client_label, a.status, a.attached_at, a.last_seen_at, a.detached_at
+	      FROM agent_sessions a JOIN roles r ON r.id = a.role_id WHERE a.project_id = ?`
+	args := []any{projectID}
+	if roleID != "" {
+		q += ` AND a.role_id = ?`
+		args = append(args, roleID)
+	}
+	if activeOnly {
+		q += ` AND a.status = 'active'`
+	}
+	q += ` ORDER BY a.attached_at DESC`
+
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]domain.AgentSession, 0)
+	for rows.Next() {
+		var sess domain.AgentSession
+		var cType, status, aa, ls string
+		var da sql.NullString
+		if err := rows.Scan(&sess.ID, &sess.ProjectID, &sess.RoleID, &sess.RoleSlug, &sess.MCPSessionID, &cType, &sess.ClientLabel, &status, &aa, &ls, &da); err != nil {
+			return nil, err
+		}
+		sess.ClientType = domain.ClientType(cType)
+		sess.Status = domain.SessionStatus(status)
+		sess.AttachedAt = parseTime(aa)
+		sess.LastSeenAt = parseTime(ls)
+		if da.Valid && da.String != "" {
+			t := parseTime(da.String)
+			sess.DetachedAt = &t
+		}
+		out = append(out, sess)
+	}
+	return out, rows.Err()
+}
+
+func (s *Service) CheckSessionActive(ctx context.Context, sessionID string) (domain.AgentSession, error) {
+	var sess domain.AgentSession
+	var cType, status, aa, ls string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT a.id, a.project_id, a.role_id, r.slug, a.mcp_session_id, a.client_type, a.client_label, a.status, a.attached_at, a.last_seen_at
+		 FROM agent_sessions a JOIN roles r ON r.id = a.role_id WHERE a.id = ?`,
+		sessionID,
+	).Scan(&sess.ID, &sess.ProjectID, &sess.RoleID, &sess.RoleSlug, &sess.MCPSessionID, &cType, &sess.ClientLabel, &status, &aa, &ls)
+	if err == sql.ErrNoRows {
+		return domain.AgentSession{}, fmt.Errorf("%w: session %s", domain.ErrNotFound, sessionID)
+	}
+	if err != nil {
+		return domain.AgentSession{}, err
+	}
+	sess.ClientType = domain.ClientType(cType)
+	sess.Status = domain.SessionStatus(status)
+	sess.AttachedAt = parseTime(aa)
+	sess.LastSeenAt = parseTime(ls)
+	if sess.Status != domain.SessionActive {
+		return sess, domain.ErrSessionDetached
+	}
+	return sess, nil
+}
