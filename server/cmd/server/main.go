@@ -42,6 +42,11 @@ func main() {
 
 	hub := events.NewHub()
 	svc := service.New(db, hub)
+	if cleaned, err := svc.DetachAllActiveSessions(context.Background()); err != nil {
+		slog.Warn("failed to clean up stale active sessions", "error", err)
+	} else if cleaned > 0 {
+		slog.Info("detached stale sessions from previous run", "count", cleaned)
+	}
 	mcpHandler := mcpserver.New(svc)
 	apiHandler := api.NewRouter(svc, hub)
 

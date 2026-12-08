@@ -93,6 +93,12 @@ func TestProjectRolesAndMultiSession(t *testing.T) {
 	if _, err := svc.CheckSessionActive(ctx, sess2.ID); err != nil {
 		t.Fatalf("expected sess2 active, got %v", err)
 	}
+	if n, err := svc.DetachAllActiveSessions(ctx); err != nil || n != 1 {
+		t.Fatalf("expected DetachAllActiveSessions=1, got %d (err=%v)", n, err)
+	}
+	if _, err := svc.CheckSessionActive(ctx, sess2.ID); !errors.Is(err, domain.ErrSessionDetached) {
+		t.Fatalf("expected sess2 detached after startup cleanup, got %v", err)
+	}
 }
 
 func TestDAGCycleAndReadyProgression(t *testing.T) {

@@ -354,3 +354,17 @@ func (s *Service) CheckSessionActive(ctx context.Context, sessionID string) (dom
 	}
 	return sess, nil
 }
+
+// DetachAllActiveSessions marks any previously active sessions as detached on server startup
+// because in-memory MCP sessions do not survive process restarts.
+func (s *Service) DetachAllActiveSessions(ctx context.Context) (int64, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE agent_sessions SET status = 'detached', detached_at = ? WHERE status = 'active'`,
+		formatTime(nowUTC()),
+	)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}

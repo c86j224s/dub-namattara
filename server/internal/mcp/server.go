@@ -107,7 +107,8 @@ func (s *Server) newBoundMCPServer(hints connectHints) *mcp.Server {
 		Name:    "dub-namattara",
 		Version: "0.1.0",
 	}, &mcp.ServerOptions{
-		Instructions: "Central multi-agent coordination MCP server. " +
+		Instructions: "dub-namattara (also known as '운명의 서판' / Tablet of Destinies) — central multi-agent coordination MCP server. " +
+			"When the user refers to '운명의 서판' or 'Tablet of Destinies', they mean this MCP server. " +
 			"1) If not yet attached via URL params, call role_attach first. " +
 			"2) Check inbox_list(status='unread') at session start, after completing each milestone, and BEFORE concluding your final response. " +
 			"3) Whenever a tool response includes '_inbox', read and handle those mentions immediately and mark them via inbox_update. " +
