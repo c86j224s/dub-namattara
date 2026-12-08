@@ -15,8 +15,13 @@ class DagView extends ConsumerStatefulWidget {
 class _DagViewState extends ConsumerState<DagView> {
   bool _graphMode = true;
   String? _selectedNodeId;
+  final Map<String, bool> _collapsedOverrides = <String, bool>{};
   final _workLogCtrl = TextEditingController();
   String _workLogKind = 'progress';
+
+  bool _isGoalCollapsed(DAGNode goal) {
+    return _collapsedOverrides[goal.id] ?? (goal.status == 'done' || goal.status == 'cancelled');
+  }
 
   @override
   void dispose() {
@@ -55,6 +60,24 @@ class _DagViewState extends ConsumerState<DagView> {
                 selected: {_graphMode},
                 onSelectionChanged: (v) => setState(() => _graphMode = v.first),
               ),
+              if (_graphMode && (dagAsync.asData?.value.nodes.any((n) => n.kind == 'goal') ?? false)) ...[
+                const SizedBox(width: 8),
+                Builder(builder: (context) {
+                  final goals = dagAsync.asData!.value.nodes.where((n) => n.kind == 'goal').toList();
+                  final anyCollapsed = goals.any(_isGoalCollapsed);
+                  return OutlinedButton.icon(
+                    onPressed: () {
+                      setState(() {
+                        for (final g in goals) {
+                          _collapsedOverrides[g.id] = anyCollapsed ? false : (g.status == 'done' || g.status == 'cancelled');
+                        }
+                      });
+                    },
+                    icon: Icon(anyCollapsed ? Icons.unfold_more : Icons.unfold_less, size: 16),
+                    label: Text(anyCollapsed ? 'Expand All' : 'Collapse Done'),
+                  );
+                }),
+              ],
               const SizedBox(width: 10),
               OutlinedButton.icon(
                 onPressed: () {
@@ -82,19 +105,32 @@ class _DagViewState extends ConsumerState<DagView> {
             error: (e, _) => Center(child: Text('Error: $e')),
             data: (data) {
               final selected = data.nodes.where((n) => n.id == _selectedNodeId).firstOrNull;
+              final lanes = _partitionGoalLanes(data);
+              final taskGoalTitles = <String, String>{
+                for (final lane in lanes)
+                  if (lane.goal != null)
+                    for (final t in lane.tasks) t.id: lane.goal!.title,
+              };
               return Row(
                 children: [
                   Expanded(
                     child: data.nodes.isEmpty
                         ? const Center(child: Text('No goals or tasks yet. Create one to start your DAG.', style: TextStyle(color: Colors.white54)))
                         : (_graphMode
-                            ? _DagGraphCanvas(
-                                data: data,
+                            ? _DagSwimlanesView(
+                                lanes: lanes,
                                 selectedId: _selectedNodeId,
+                                isGoalCollapsed: _isGoalCollapsed,
+                                onToggleGoal: (goal) {
+                                  setState(() {
+                                    _collapsedOverrides[goal.id] = !_isGoalCollapsed(goal);
+                                  });
+                                },
                                 onSelect: (id) => setState(() => _selectedNodeId = id),
                               )
                             : _DagKanbanBoard(
                                 nodes: data.nodes,
+                                taskGoalTitles: taskGoalTitles,
                                 selectedId: _selectedNodeId,
                                 onSelect: (id) => setState(() => _selectedNodeId = id),
                               )),
@@ -247,40 +283,306 @@ class _DagViewState extends ConsumerState<DagView> {
   }
 }
 
-class _DagGraphCanvas extends StatelessWidget {
-  final DAGData data;
+class _GoalLane {
+  final DAGNode? goal;
+  final List<DAGNode> tasks;
+  final List<DAGEdge> internalEdges;
+
+  _GoalLane({
+    required this.goal,
+    required this.tasks,
+    required this.internalEdges,
+  });
+}
+
+List<_GoalLane> _partitionGoalLanes(DAGData data) {
+  final nodeById = {for (final n in data.nodes) n.id: n};
+  final goals = data.nodes.where((n) => n.kind == 'goal').toList();
+
+  bool isCompleted(DAGNode g) => g.status == 'done' || g.status == 'cancelled';
+  goals.sort((a, b) {
+    final ac = isCompleted(a) ? 1 : 0;
+    final bc = isCompleted(b) ? 1 : 0;
+    if (ac != bc) return ac.compareTo(bc);
+    return b.priority.compareTo(a.priority);
+  });
+
+  final parentChildren = <String, List<String>>{};
+  final undirectedDeps = <String, List<String>>{};
+  for (final e in data.edges) {
+    if (e.relation == 'parent_of') {
+      parentChildren.putIfAbsent(e.fromNodeId, () => []).add(e.toNodeId);
+    } else if (e.relation == 'depends_on') {
+      final fromNode = nodeById[e.fromNodeId];
+      final toNode = nodeById[e.toNodeId];
+      if (fromNode != null && toNode != null && fromNode.kind != 'goal' && toNode.kind != 'goal') {
+        undirectedDeps.putIfAbsent(e.fromNodeId, () => []).add(e.toNodeId);
+        undirectedDeps.putIfAbsent(e.toNodeId, () => []).add(e.fromNodeId);
+      }
+    }
+  }
+
+  final assignedTaskIds = <String>{};
+  final lanes = <_GoalLane>[];
+
+  for (final g in goals) {
+    final laneTaskIds = <String>{};
+    final queue = <String>[...(parentChildren[g.id] ?? const [])];
+    while (queue.isNotEmpty) {
+      final id = queue.removeAt(0);
+      final n = nodeById[id];
+      if (n == null || n.kind == 'goal' || assignedTaskIds.contains(id) || laneTaskIds.contains(id)) {
+        continue;
+      }
+      laneTaskIds.add(id);
+      queue.addAll(parentChildren[id] ?? const []);
+    }
+
+    // Also include tasks connected transitively via depends_on within this goal's graph
+    final depQueue = <String>[...laneTaskIds];
+    while (depQueue.isNotEmpty) {
+      final id = depQueue.removeAt(0);
+      for (final nbr in (undirectedDeps[id] ?? const [])) {
+        if (!assignedTaskIds.contains(nbr) && !laneTaskIds.contains(nbr)) {
+          laneTaskIds.add(nbr);
+          depQueue.add(nbr);
+        }
+      }
+    }
+
+    assignedTaskIds.addAll(laneTaskIds);
+    final tasks = data.nodes.where((n) => laneTaskIds.contains(n.id)).toList();
+    final internalEdges = data.edges
+        .where((e) => laneTaskIds.contains(e.fromNodeId) && laneTaskIds.contains(e.toNodeId))
+        .toList();
+    lanes.add(_GoalLane(goal: g, tasks: tasks, internalEdges: internalEdges));
+  }
+
+  final orphanTasks = data.nodes.where((n) => n.kind != 'goal' && !assignedTaskIds.contains(n.id)).toList();
+  if (orphanTasks.isNotEmpty) {
+    final orphanIds = {for (final t in orphanTasks) t.id};
+    final orphanEdges = data.edges
+        .where((e) => orphanIds.contains(e.fromNodeId) && orphanIds.contains(e.toNodeId))
+        .toList();
+    lanes.add(_GoalLane(goal: null, tasks: orphanTasks, internalEdges: orphanEdges));
+  }
+
+  return lanes;
+}
+
+class _DagSwimlanesView extends StatelessWidget {
+  final List<_GoalLane> lanes;
   final String? selectedId;
+  final bool Function(DAGNode goal) isGoalCollapsed;
+  final ValueChanged<DAGNode> onToggleGoal;
   final ValueChanged<String> onSelect;
 
-  const _DagGraphCanvas({required this.data, required this.selectedId, required this.onSelect});
+  const _DagSwimlanesView({
+    required this.lanes,
+    required this.selectedId,
+    required this.isGoalCollapsed,
+    required this.onToggleGoal,
+    required this.onSelect,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final positions = _computeLayers(data.nodes, data.edges);
-    double maxX = 900, maxY = 600;
-    for (final p in positions.values) {
-      maxX = math.max(maxX, p.dx + 280);
-      maxY = math.max(maxY, p.dy + 160);
-    }
+    return ListView.separated(
+      padding: const EdgeInsets.all(16),
+      itemCount: lanes.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 16),
+      itemBuilder: (context, idx) {
+        final lane = lanes[idx];
+        final goal = lane.goal;
+        final collapsed = goal != null && isGoalCollapsed(goal);
+        final doneCount = lane.tasks.where((t) => t.status == 'done').length;
+        final totalCount = lane.tasks.length;
+        final isGoalSelected = goal != null && goal.id == selectedId;
+        final isGoalInProgress = goal != null && goal.status == 'in_progress';
 
-    return InteractiveViewer(
-      constrained: false,
-      boundaryMargin: const EdgeInsets.all(200),
-      minScale: 0.4,
-      maxScale: 2.0,
+        Color borderColor = AppTheme.border;
+        if (isGoalSelected) {
+          borderColor = AppTheme.accent;
+        } else if (goal != null) {
+          borderColor = AppTheme.dagStatusColor(goal.status).withValues(alpha: goal.status == 'done' ? 0.45 : 0.65);
+        }
+
+        final laneCard = Container(
+          decoration: BoxDecoration(
+            color: AppTheme.surface,
+            borderRadius: BorderRadius.circular(12),
+            border: isGoalInProgress
+                ? null
+                : Border.all(
+                    color: borderColor,
+                    width: isGoalSelected ? 2.2 : 1.2,
+                  ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Goal / Standalone header bar
+              InkWell(
+                borderRadius: BorderRadius.vertical(
+                  top: const Radius.circular(12),
+                  bottom: collapsed ? const Radius.circular(12) : Radius.zero,
+                ),
+                onTap: goal != null ? () => onSelect(goal.id) : null,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: goal == null
+                        ? AppTheme.card.withValues(alpha: 0.45)
+                        : (goal.status == 'done'
+                            ? const Color(0xFF10B981).withValues(alpha: 0.08)
+                            : AppTheme.card.withValues(alpha: 0.75)),
+                    borderRadius: BorderRadius.vertical(
+                      top: const Radius.circular(12),
+                      bottom: collapsed ? const Radius.circular(12) : Radius.zero,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      if (goal != null)
+                        IconButton(
+                          tooltip: collapsed ? 'Expand goal' : 'Collapse goal',
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                          icon: Icon(collapsed ? Icons.chevron_right : Icons.expand_more, size: 20),
+                          onPressed: () => onToggleGoal(goal),
+                        )
+                      else
+                        const Padding(
+                          padding: EdgeInsets.only(right: 8),
+                          child: Icon(Icons.layers_outlined, size: 18, color: Colors.white60),
+                        ),
+                      if (goal != null) ...[
+                        const SizedBox(width: 4),
+                        const StatusBadge(label: 'GOAL', color: AppTheme.accent),
+                        const SizedBox(width: 8),
+                        StatusBadge(label: goal.status, color: AppTheme.dagStatusColor(goal.status)),
+                        const SizedBox(width: 10),
+                      ],
+                      Expanded(
+                        child: Text(
+                          goal?.title ?? 'Standalone Tasks',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 14,
+                            color: goal?.status == 'done' ? Colors.white70 : Colors.white,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (goal != null && goal.ownerRoleSlug.isNotEmpty) ...[
+                        const SizedBox(width: 8),
+                        Text('@${goal.ownerRoleSlug}', style: const TextStyle(fontSize: 12, color: Colors.white54)),
+                      ],
+                      if (totalCount > 0) ...[
+                        const SizedBox(width: 12),
+                        SizedBox(
+                          width: 72,
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(999),
+                            child: LinearProgressIndicator(
+                              value: doneCount / totalCount,
+                              minHeight: 6,
+                              backgroundColor: AppTheme.border,
+                              color: const Color(0xFF10B981),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '$doneCount/$totalCount done',
+                          style: const TextStyle(fontSize: 11, color: Colors.white60, fontWeight: FontWeight.w600),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              if (!collapsed) ...[
+                const Divider(height: 1),
+                if (lane.tasks.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.all(18),
+                    child: Text(
+                      'No tasks linked to this goal yet. Use "Add Edge" (parent_of) to attach tasks.',
+                      style: TextStyle(fontSize: 12, color: Colors.white54),
+                    ),
+                  )
+                else
+                  _LaneGraphCanvas(
+                    tasks: lane.tasks,
+                    edges: lane.internalEdges,
+                    selectedId: selectedId,
+                    onSelect: onSelect,
+                  ),
+              ],
+            ],
+          ),
+        );
+
+        return _AnimatedDashedBorder(
+          active: isGoalInProgress,
+          color: isGoalSelected ? AppTheme.accent : AppTheme.dagStatusColor('in_progress'),
+          selected: isGoalSelected,
+          borderRadius: 12,
+          child: laneCard,
+        );
+      },
+    );
+  }
+}
+
+class _LaneGraphCanvas extends StatelessWidget {
+  final List<DAGNode> tasks;
+  final List<DAGEdge> edges;
+  final String? selectedId;
+  final ValueChanged<String> onSelect;
+
+  const _LaneGraphCanvas({
+    required this.tasks,
+    required this.edges,
+    required this.selectedId,
+    required this.onSelect,
+  });
+
+  static const double _cardW = 228.0;
+  static const double _cardH = 98.0;
+  static const double _colStep = 276.0;
+  static const double _rowStep = 122.0;
+  static const double _pad = 20.0;
+
+  @override
+  Widget build(BuildContext context) {
+    final layout = _computeLayers(tasks, edges);
+    final positions = layout.positions;
+    final width = math.max(580.0, layout.cols * _colStep + _pad * 2);
+    final height = math.max(140.0, layout.rows * _rowStep + _pad * 2 - 18.0);
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
       child: SizedBox(
-        width: maxX,
-        height: maxY,
+        width: width,
+        height: height,
         child: Stack(
           children: [
             CustomPaint(
-              size: Size(maxX, maxY),
-              painter: _DagEdgePainter(edges: data.edges, positions: positions),
+              size: Size(width, height),
+              painter: _LaneEdgePainter(
+                edges: edges,
+                positions: positions,
+                cardW: _cardW,
+                cardH: _cardH,
+              ),
             ),
-            for (final n in data.nodes)
+            for (final n in tasks)
               Positioned(
-                left: positions[n.id]?.dx ?? 40,
-                top: positions[n.id]?.dy ?? 40,
+                left: positions[n.id]?.dx ?? _pad,
+                top: positions[n.id]?.dy ?? _pad,
                 child: GestureDetector(
                   onTap: () => onSelect(n.id),
                   child: _AnimatedDashedBorder(
@@ -289,8 +591,9 @@ class _DagGraphCanvas extends StatelessWidget {
                     selected: n.id == selectedId,
                     borderRadius: 10,
                     child: Container(
-                      width: 220,
-                      padding: const EdgeInsets.all(12),
+                      width: _cardW,
+                      height: _cardH,
+                      padding: const EdgeInsets.all(11),
                       decoration: BoxDecoration(
                         color: n.status == 'in_progress'
                             ? AppTheme.dagStatusColor('in_progress').withValues(alpha: 0.08)
@@ -308,14 +611,20 @@ class _DagGraphCanvas extends StatelessWidget {
                         children: [
                           Row(
                             children: [
-                              StatusBadge(label: n.kind.toUpperCase(), color: n.kind == 'goal' ? AppTheme.accent : const Color(0xFF94A3B8)),
+                              StatusBadge(label: n.kind.toUpperCase(), color: const Color(0xFF94A3B8)),
                               const Spacer(),
                               StatusBadge(label: n.status, color: AppTheme.dagStatusColor(n.status)),
                             ],
                           ),
-                          const SizedBox(height: 8),
-                          Text(n.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                          const SizedBox(height: 6),
+                          const SizedBox(height: 7),
+                          Expanded(
+                            child: Text(
+                              n.title,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13, height: 1.2),
+                            ),
+                          ),
                           Text(
                             '@${n.ownerRoleSlug.isEmpty ? "unassigned" : n.ownerRoleSlug}',
                             style: const TextStyle(fontSize: 11, color: Colors.white54),
@@ -332,7 +641,7 @@ class _DagGraphCanvas extends StatelessWidget {
     );
   }
 
-  Map<String, Offset> _computeLayers(List<DAGNode> nodes, List<DAGEdge> edges) {
+  ({Map<String, Offset> positions, int cols, int rows}) _computeLayers(List<DAGNode> nodes, List<DAGEdge> edges) {
     final depth = <String, int>{for (final n in nodes) n.id: 0};
     for (var i = 0; i < nodes.length; i++) {
       for (final e in edges) {
@@ -351,54 +660,81 @@ class _DagGraphCanvas extends StatelessWidget {
     }
     final result = <String, Offset>{};
     final layers = byLayer.keys.toList()..sort();
+    int maxRow = 1;
     for (final l in layers) {
       final row = byLayer[l]!;
+      maxRow = math.max(maxRow, row.length);
       for (var i = 0; i < row.length; i++) {
-        result[row[i].id] = Offset(40.0 + l * 280.0, 40.0 + i * 135.0);
+        result[row[i].id] = Offset(_pad + l * _colStep, _pad + i * _rowStep);
       }
     }
-    return result;
+    final maxCol = layers.isEmpty ? 1 : (layers.last + 1);
+    return (positions: result, cols: maxCol, rows: maxRow);
   }
 }
 
-class _DagEdgePainter extends CustomPainter {
+class _LaneEdgePainter extends CustomPainter {
   final List<DAGEdge> edges;
   final Map<String, Offset> positions;
-  _DagEdgePainter({required this.edges, required this.positions});
+  final double cardW;
+  final double cardH;
+
+  _LaneEdgePainter({
+    required this.edges,
+    required this.positions,
+    required this.cardW,
+    required this.cardH,
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
     final paint = Paint()
-      ..color = Colors.white30
-      ..strokeWidth = 1.6
+      ..color = Colors.white38
+      ..strokeWidth = 1.7
       ..style = PaintingStyle.stroke;
 
     for (final e in edges) {
-      final a = positions[e.fromNodeId];
-      final b = positions[e.toNodeId];
-      if (a == null || b == null) continue;
-      final p1 = a + const Offset(110, 52);
-      final p2 = b + const Offset(110, 52);
-      canvas.drawLine(p1, p2, paint);
+      final fromPos = positions[e.fromNodeId];
+      final toPos = positions[e.toNodeId];
+      if (fromPos == null || toPos == null) continue;
+
+      // For depends_on: fromNode depends on toNode -> draw left-to-right from prerequisite (toNode) to dependent (fromNode)
+      final startPos = e.relation == 'depends_on' ? toPos : fromPos;
+      final endPos = e.relation == 'depends_on' ? fromPos : toPos;
+
+      final p1 = Offset(startPos.dx + cardW, startPos.dy + cardH / 2);
+      final p2 = Offset(endPos.dx, endPos.dy + cardH / 2);
+      final dx = (p2.dx - p1.dx).abs() * 0.45;
+      final path = Path()
+        ..moveTo(p1.dx, p1.dy)
+        ..cubicTo(p1.dx + dx, p1.dy, p2.dx - dx, p2.dy, p2.dx, p2.dy);
+      canvas.drawPath(path, paint);
+
       final angle = math.atan2(p2.dy - p1.dy, p2.dx - p1.dx);
-      final mid = Offset((p1.dx + p2.dx) / 2, (p1.dy + p2.dy) / 2);
-      final arrow1 = mid - Offset(math.cos(angle - 0.5) * 10, math.sin(angle - 0.5) * 10);
-      final arrow2 = mid - Offset(math.cos(angle + 0.5) * 10, math.sin(angle + 0.5) * 10);
-      canvas.drawLine(mid, arrow1, paint);
-      canvas.drawLine(mid, arrow2, paint);
+      final arrowTip = p2;
+      final a1 = arrowTip - Offset(math.cos(angle - 0.45) * 9, math.sin(angle - 0.45) * 9);
+      final a2 = arrowTip - Offset(math.cos(angle + 0.45) * 9, math.sin(angle + 0.45) * 9);
+      canvas.drawLine(arrowTip, a1, paint);
+      canvas.drawLine(arrowTip, a2, paint);
     }
   }
 
   @override
-  bool shouldRepaint(covariant _DagEdgePainter oldDelegate) => true;
+  bool shouldRepaint(covariant _LaneEdgePainter oldDelegate) => true;
 }
 
 class _DagKanbanBoard extends StatelessWidget {
   final List<DAGNode> nodes;
+  final Map<String, String> taskGoalTitles;
   final String? selectedId;
   final ValueChanged<String> onSelect;
 
-  const _DagKanbanBoard({required this.nodes, required this.selectedId, required this.onSelect});
+  const _DagKanbanBoard({
+    required this.nodes,
+    required this.taskGoalTitles,
+    required this.selectedId,
+    required this.onSelect,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -447,6 +783,15 @@ class _DagKanbanBoard extends StatelessWidget {
                                   child: Column(
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
+                                      if (taskGoalTitles[n.id] != null) ...[
+                                        Text(
+                                          'GOAL: ${taskGoalTitles[n.id]}',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(fontSize: 10, color: AppTheme.accent, fontWeight: FontWeight.w600),
+                                        ),
+                                        const SizedBox(height: 3),
+                                      ],
                                       Text(n.title, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
                                       const SizedBox(height: 4),
                                       Text('${n.kind} · @${n.ownerRoleSlug.isEmpty ? "none" : n.ownerRoleSlug}',
