@@ -414,3 +414,73 @@ func TestTokenOptimizedQueriesAndSubgraphCap(t *testing.T) {
 		t.Fatalf("expected subgraph capped at maxNodes=2, got %d err=%v", len(subNodes), err)
 	}
 }
+
+func TestQueryMentionsPaginationAndParticipant(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := newTestService(t)
+
+	proj, _, err := svc.CreateProject(ctx, service.CreateProjectInput{Slug: "chat-proj", Name: "Chat Project"})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	humanRole, err := svc.GetRole(ctx, proj.ID, "human")
+	if err != nil {
+		t.Fatalf("GetRole(human): %v", err)
+	}
+	_, _, sessBE, err := svc.AttachSession(ctx, service.AttachSessionInput{
+		Project: proj.ID, Role: "backend", ClientType: "codex", AutoCreate: true,
+	})
+	if err != nil {
+		t.Fatalf("AttachSession(backend): %v", err)
+	}
+	if _, _, _, err := svc.AttachSession(ctx, service.AttachSessionInput{
+		Project: proj.ID, Role: "frontend", ClientType: "claude_code", AutoCreate: true,
+	}); err != nil {
+		t.Fatalf("AttachSession(frontend): %v", err)
+	}
+
+	send := func(in service.SendMentionInput) {
+		t.Helper()
+		if err := svc.SendMention(ctx, in); err != nil {
+			t.Fatalf("SendMention(%+v): %v", in, err)
+		}
+	}
+
+	// Human <-> backend messages + one unrelated backend -> frontend message
+	send(service.SendMentionInput{ProjectID: proj.ID, TargetRole: "human", Message: "msg-1", ActorSessionID: sessBE.ID})
+	send(service.SendMentionInput{ProjectID: proj.ID, TargetRole: "frontend", Message: "unrelated", ActorSessionID: sessBE.ID})
+	send(service.SendMentionInput{ProjectID: proj.ID, TargetRole: "backend", Message: "msg-2", ActorRoleID: humanRole.ID})
+	send(service.SendMentionInput{ProjectID: proj.ID, TargetRole: "human", Message: "msg-3", ActorSessionID: sessBE.ID})
+	send(service.SendMentionInput{ProjectID: proj.ID, TargetRole: "backend", Message: "msg-4", ActorRoleID: humanRole.ID})
+	send(service.SendMentionInput{ProjectID: proj.ID, TargetRole: "human", Message: "msg-5", ActorSessionID: sessBE.ID})
+
+	p1, err := svc.QueryMentions(ctx, service.QueryMentionsInput{
+		ProjectID: proj.ID, Participant: "human", Limit: 2,
+	})
+	if err != nil || len(p1.Mentions) != 2 || !p1.HasMore || p1.NextBeforeID == "" {
+		t.Fatalf("unexpected page 1: %+v err=%v", p1, err)
+	}
+	if p1.Mentions[0].Message != "msg-5" || p1.Mentions[1].Message != "msg-4" {
+		t.Fatalf("unexpected page 1 messages: %+v", p1.Mentions)
+	}
+
+	p2, err := svc.QueryMentions(ctx, service.QueryMentionsInput{
+		ProjectID: proj.ID, Participant: "human", BeforeID: p1.NextBeforeID, Limit: 2,
+	})
+	if err != nil || len(p2.Mentions) != 2 || !p2.HasMore || p2.NextBeforeID == "" {
+		t.Fatalf("unexpected page 2: %+v err=%v", p2, err)
+	}
+	if p2.Mentions[0].Message != "msg-3" || p2.Mentions[1].Message != "msg-2" {
+		t.Fatalf("unexpected page 2 messages: %+v", p2.Mentions)
+	}
+
+	p3, err := svc.QueryMentions(ctx, service.QueryMentionsInput{
+		ProjectID: proj.ID, Participant: "human", BeforeID: p2.NextBeforeID, Limit: 2,
+	})
+	if err != nil || len(p3.Mentions) != 1 || p3.HasMore || p3.NextBeforeID != "" {
+		t.Fatalf("unexpected page 3: %+v err=%v", p3, err)
+	}
+	if p3.Mentions[0].Message != "msg-1" {
+		t.Fatalf("unexpected page 3 message: %+v", p3.Mentions)
+	}
+}

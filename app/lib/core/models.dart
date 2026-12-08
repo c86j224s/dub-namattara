@@ -392,6 +392,17 @@ class Mention {
     required this.createdAt,
   });
 
+  Mention copyWith({String? status}) => Mention(
+        id: id,
+        targetRoleSlug: targetRoleSlug,
+        fromRoleSlug: fromRoleSlug,
+        sourceType: sourceType,
+        sourceId: sourceId,
+        message: message,
+        status: status ?? this.status,
+        createdAt: createdAt,
+      );
+
   factory Mention.fromJson(Map<String, dynamic> j) => Mention(
         id: j['id'] as String? ?? '',
         targetRoleSlug: j['target_role_slug'] as String? ?? '',
@@ -402,6 +413,18 @@ class Mention {
         status: j['status'] as String? ?? 'unread',
         createdAt: DateTime.tryParse(j['created_at'] as String? ?? '') ?? DateTime.now(),
       );
+}
+
+class MentionPage {
+  final List<Mention> mentions;
+  final bool hasMore;
+  final String nextBeforeId;
+
+  const MentionPage({
+    required this.mentions,
+    required this.hasMore,
+    required this.nextBeforeId,
+  });
 }
 
 class ActivityEvent {

@@ -181,11 +181,27 @@ func (s *Service) SendMention(ctx context.Context, in SendMentionInput) error {
 	return s.createMentionBySlug(ctx, proj.ID, actor, target, srcType, in.SourceID, strings.TrimSpace(in.Message))
 }
 
-func (s *Service) ListMentions(ctx context.Context, projectID, targetRoleOrSlug, status string, limit int) ([]domain.Mention, error) {
-	proj, err := s.ResolveProject(ctx, projectID)
+type QueryMentionsInput struct {
+	ProjectID   string
+	TargetRole  string // filter m.target_role_id = ?
+	Participant string // filter (m.target_role_id = ? OR m.from_role_id = ?)
+	Status      string
+	BeforeID    string // cursor: return rows strictly older (m.rowid < anchorRowID)
+	Limit       int    // default 50, max 200
+}
+
+type MentionPage struct {
+	Mentions     []domain.Mention `json:"mentions"`
+	HasMore      bool             `json:"has_more"`
+	NextBeforeID string           `json:"next_before_id,omitempty"`
+}
+
+func (s *Service) QueryMentions(ctx context.Context, in QueryMentionsInput) (MentionPage, error) {
+	proj, err := s.ResolveProject(ctx, in.ProjectID)
 	if err != nil {
-		return nil, err
+		return MentionPage{}, err
 	}
+	limit := in.Limit
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
@@ -196,24 +212,46 @@ func (s *Service) ListMentions(ctx context.Context, projectID, targetRoleOrSlug,
 	      LEFT JOIN roles fr ON fr.id = m.from_role_id
 	      WHERE m.project_id = ?`
 	args := []any{proj.ID}
-	if strings.TrimSpace(targetRoleOrSlug) != "" {
-		r, err := s.GetRole(ctx, proj.ID, targetRoleOrSlug)
+	if strings.TrimSpace(in.Participant) != "" {
+		r, err := s.GetRole(ctx, proj.ID, in.Participant)
 		if err != nil {
-			return nil, err
+			return MentionPage{}, err
+		}
+		q += ` AND (m.target_role_id = ? OR m.from_role_id = ?)`
+		args = append(args, r.ID, r.ID)
+	} else if strings.TrimSpace(in.TargetRole) != "" {
+		r, err := s.GetRole(ctx, proj.ID, in.TargetRole)
+		if err != nil {
+			return MentionPage{}, err
 		}
 		q += ` AND m.target_role_id = ?`
 		args = append(args, r.ID)
 	}
-	if strings.TrimSpace(status) != "" {
+	if strings.TrimSpace(in.Status) != "" {
 		q += ` AND m.status = ?`
-		args = append(args, status)
+		args = append(args, in.Status)
 	}
-	q += ` ORDER BY m.created_at DESC LIMIT ?`
-	args = append(args, limit)
+	if strings.TrimSpace(in.BeforeID) != "" {
+		var anchorRowID int64
+		err := s.db.QueryRowContext(ctx,
+			`SELECT rowid FROM mentions WHERE id = ? AND project_id = ?`,
+			in.BeforeID, proj.ID,
+		).Scan(&anchorRowID)
+		if err == sql.ErrNoRows {
+			return MentionPage{Mentions: []domain.Mention{}}, nil
+		}
+		if err != nil {
+			return MentionPage{}, err
+		}
+		q += ` AND m.rowid < ?`
+		args = append(args, anchorRowID)
+	}
+	q += ` ORDER BY m.rowid DESC LIMIT ?`
+	args = append(args, limit+1)
 
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
-		return nil, err
+		return MentionPage{}, err
 	}
 	defer rows.Close()
 	out := make([]domain.Mention, 0)
@@ -223,7 +261,7 @@ func (s *Service) ListMentions(ctx context.Context, projectID, targetRoleOrSlug,
 		var st, ca, ua string
 		if err := rows.Scan(&m.ID, &m.ProjectID, &m.TargetRoleID, &m.TargetRoleSlug, &fID, &fSlug, &fSess,
 			&m.SourceType, &m.SourceID, &m.Message, &st, &hSess, &ca, &ua); err != nil {
-			return nil, err
+			return MentionPage{}, err
 		}
 		m.FromRoleID = fID.String
 		m.FromRoleSlug = fSlug.String
@@ -234,7 +272,34 @@ func (s *Service) ListMentions(ctx context.Context, projectID, targetRoleOrSlug,
 		m.UpdatedAt = parseTime(ua)
 		out = append(out, m)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return MentionPage{}, err
+	}
+	var hasMore bool
+	var nextBeforeID string
+	if len(out) > limit {
+		hasMore = true
+		out = out[:limit]
+		nextBeforeID = out[len(out)-1].ID
+	}
+	return MentionPage{
+		Mentions:     out,
+		HasMore:      hasMore,
+		NextBeforeID: nextBeforeID,
+	}, nil
+}
+
+func (s *Service) ListMentions(ctx context.Context, projectID, targetRoleOrSlug, status string, limit int) ([]domain.Mention, error) {
+	page, err := s.QueryMentions(ctx, QueryMentionsInput{
+		ProjectID:  projectID,
+		TargetRole: targetRoleOrSlug,
+		Status:     status,
+		Limit:      limit,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return page.Mentions, nil
 }
 
 func (s *Service) UpdateMentionStatus(ctx context.Context, projectID, mentionID string, status domain.MentionStatus, replyText, actorRoleID, actorSessID string) (domain.Mention, error) {

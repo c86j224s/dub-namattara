@@ -308,15 +308,34 @@ class ApiClient {
     await _request('PATCH', '/api/v1/projects/$projectId/blackboard/$postId/pin', body: {'pinned': pinned});
   }
 
-  Future<List<Mention>> listMentions(String projectId, {String? roleId, String? status}) async {
+  Future<MentionPage> listMentionsPage(
+    String projectId, {
+    String? roleId,
+    String? participant,
+    String? status,
+    String? beforeId,
+    int limit = 50,
+  }) async {
     final res = await _request('GET', '/api/v1/projects/$projectId/mentions', query: {
-      'role_id': roleId,
-      'status': status,
-      'limit': '100',
+      if (roleId != null && roleId.isNotEmpty) 'role_id': roleId,
+      if (participant != null && participant.isNotEmpty) 'participant': participant,
+      if (status != null && status.isNotEmpty) 'status': status,
+      if (beforeId != null && beforeId.isNotEmpty) 'before_id': beforeId,
+      'limit': '$limit',
     });
-    return (res['mentions'] as List<dynamic>? ?? [])
+    final mentions = (res['mentions'] as List<dynamic>? ?? [])
         .map((e) => Mention.fromJson(e as Map<String, dynamic>))
         .toList();
+    return MentionPage(
+      mentions: mentions,
+      hasMore: res['has_more'] as bool? ?? false,
+      nextBeforeId: res['next_before_id'] as String? ?? '',
+    );
+  }
+
+  Future<List<Mention>> listMentions(String projectId, {String? roleId, String? status, int limit = 100}) async {
+    final page = await listMentionsPage(projectId, roleId: roleId, status: status, limit: limit);
+    return page.mentions;
   }
 
   Future<void> sendMention(String projectId, String targetRole, String message) async {

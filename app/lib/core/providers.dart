@@ -105,17 +105,149 @@ final blackboardProvider = FutureProvider<List<BlackboardPost>>((ref) async {
   return ref.watch(apiClientProvider).listBlackboard(pid);
 });
 
-final allMentionsProvider = FutureProvider<List<Mention>>((ref) async {
-  final pid = ref.watch(selectedProjectIdProvider);
-  if (pid == null) return [];
-  return ref.watch(apiClientProvider).listMentions(pid);
-});
-
 final humanInboxProvider = FutureProvider<List<Mention>>((ref) async {
   final pid = ref.watch(selectedProjectIdProvider);
   if (pid == null) return [];
-  return ref.watch(apiClientProvider).listMentions(pid, roleId: 'human');
+  return ref.watch(apiClientProvider).listMentions(pid, roleId: 'human', status: 'unread', limit: 200);
 });
+
+class HumanChatState {
+  final String? projectId;
+  final List<Mention> mentions;
+  final bool hasMore;
+  final String nextBeforeId;
+  final bool isLoadingInitial;
+  final bool isLoadingOlder;
+  final String? error;
+
+  const HumanChatState({
+    this.projectId,
+    this.mentions = const [],
+    this.hasMore = false,
+    this.nextBeforeId = '',
+    this.isLoadingInitial = false,
+    this.isLoadingOlder = false,
+    this.error,
+  });
+
+  HumanChatState copyWith({
+    String? projectId,
+    List<Mention>? mentions,
+    bool? hasMore,
+    String? nextBeforeId,
+    bool? isLoadingInitial,
+    bool? isLoadingOlder,
+    String? error,
+    bool clearError = false,
+  }) =>
+      HumanChatState(
+        projectId: projectId ?? this.projectId,
+        mentions: mentions ?? this.mentions,
+        hasMore: hasMore ?? this.hasMore,
+        nextBeforeId: nextBeforeId ?? this.nextBeforeId,
+        isLoadingInitial: isLoadingInitial ?? this.isLoadingInitial,
+        isLoadingOlder: isLoadingOlder ?? this.isLoadingOlder,
+        error: clearError ? null : (error ?? this.error),
+      );
+}
+
+class HumanChatNotifier extends Notifier<HumanChatState> {
+  static const int pageSize = 50;
+
+  @override
+  HumanChatState build() {
+    final pid = ref.watch(selectedProjectIdProvider);
+    if (pid == null) {
+      return const HumanChatState();
+    }
+    Future.microtask(() => _loadInitial(pid));
+    return HumanChatState(projectId: pid, isLoadingInitial: true);
+  }
+
+  Future<void> _loadInitial(String pid) async {
+    try {
+      final page = await ref.read(apiClientProvider).listMentionsPage(pid, participant: 'human', limit: pageSize);
+      if (!ref.mounted || state.projectId != pid) return;
+      state = HumanChatState(
+        projectId: pid,
+        mentions: page.mentions,
+        hasMore: page.hasMore,
+        nextBeforeId: page.nextBeforeId,
+      );
+    } catch (e) {
+      if (!ref.mounted || state.projectId != pid) return;
+      state = state.copyWith(isLoadingInitial: false, error: e.toString());
+    }
+  }
+
+  Future<void> refreshLatest() async {
+    final pid = state.projectId;
+    if (pid == null) return;
+    try {
+      final fresh = await ref.read(apiClientProvider).listMentionsPage(pid, participant: 'human', limit: pageSize);
+      if (!ref.mounted || state.projectId != pid) return;
+      final freshIds = fresh.mentions.map((m) => m.id).toSet();
+      final olderTail = state.mentions.where((m) => !freshIds.contains(m.id)).toList();
+      final merged = [...fresh.mentions, ...olderTail];
+      state = state.copyWith(
+        mentions: merged,
+        hasMore: olderTail.isEmpty ? fresh.hasMore : state.hasMore,
+        nextBeforeId: olderTail.isEmpty ? fresh.nextBeforeId : state.nextBeforeId,
+        isLoadingInitial: false,
+        clearError: true,
+      );
+    } catch (e) {
+      if (!ref.mounted || state.projectId != pid) return;
+      if (state.mentions.isEmpty) {
+        state = state.copyWith(isLoadingInitial: false, error: e.toString());
+      }
+    }
+  }
+
+  Future<void> loadOlder() async {
+    final pid = state.projectId;
+    if (pid == null ||
+        !state.hasMore ||
+        state.isLoadingOlder ||
+        state.isLoadingInitial ||
+        state.nextBeforeId.isEmpty) {
+      return;
+    }
+    state = state.copyWith(isLoadingOlder: true);
+    try {
+      final page = await ref.read(apiClientProvider).listMentionsPage(
+            pid,
+            participant: 'human',
+            beforeId: state.nextBeforeId,
+            limit: pageSize,
+          );
+      if (!ref.mounted || state.projectId != pid) return;
+      final existingIds = state.mentions.map((m) => m.id).toSet();
+      final extra = page.mentions.where((m) => !existingIds.contains(m.id)).toList();
+      state = state.copyWith(
+        mentions: [...state.mentions, ...extra],
+        hasMore: page.hasMore,
+        nextBeforeId: page.nextBeforeId,
+        isLoadingOlder: false,
+        clearError: true,
+      );
+    } catch (e) {
+      if (!ref.mounted || state.projectId != pid) return;
+      state = state.copyWith(isLoadingOlder: false, error: e.toString());
+    }
+  }
+
+  void patchStatus(String mentionId, String status) {
+    final updated = [
+      for (final m in state.mentions) m.id == mentionId ? m.copyWith(status: status) : m,
+    ];
+    state = state.copyWith(mentions: updated);
+  }
+}
+
+final humanChatProvider = NotifierProvider<HumanChatNotifier, HumanChatState>(
+  HumanChatNotifier.new,
+);
 
 final activityProvider = FutureProvider<List<ActivityEvent>>((ref) async {
   final pid = ref.watch(selectedProjectIdProvider);
@@ -129,7 +261,7 @@ void invalidateProjectData(WidgetRef ref) {
   ref.invalidate(dagProvider);
   ref.invalidate(knowledgeProvider);
   ref.invalidate(blackboardProvider);
-  ref.invalidate(allMentionsProvider);
   ref.invalidate(humanInboxProvider);
+  ref.read(humanChatProvider.notifier).refreshLatest();
   ref.invalidate(activityProvider);
 }

@@ -589,12 +589,23 @@ func (h *Handler) pinBlackboardPost(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) listMentions(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
-	mentions, err := h.svc.ListMentions(r.Context(), r.PathValue("projectId"), q.Get("role_id"), q.Get("status"), limit)
+	page, err := h.svc.QueryMentions(r.Context(), service.QueryMentionsInput{
+		ProjectID:   r.PathValue("projectId"),
+		TargetRole:  q.Get("role_id"),
+		Participant: q.Get("participant"),
+		Status:      q.Get("status"),
+		BeforeID:    q.Get("before_id"),
+		Limit:       limit,
+	})
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"mentions": mentions})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"mentions":       page.Mentions,
+		"has_more":       page.HasMore,
+		"next_before_id": page.NextBeforeID,
+	})
 }
 
 func (h *Handler) sendMention(w http.ResponseWriter, r *http.Request) {
