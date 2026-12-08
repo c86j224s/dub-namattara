@@ -160,14 +160,18 @@ func compactOverview(ov domain.WorkspaceOverview) map[string]any {
 		return out
 	}
 
+	projMap := map[string]any{
+		"id":          ov.Project.ID,
+		"slug":        ov.Project.Slug,
+		"name":        ov.Project.Name,
+		"description": ov.Project.Description,
+		"autopilot":   ov.Project.Autopilot,
+	}
+	if ov.Project.RootPath != "" {
+		projMap["root_path"] = ov.Project.RootPath
+	}
 	return map[string]any{
-		"project": map[string]any{
-			"id":          ov.Project.ID,
-			"slug":        ov.Project.Slug,
-			"name":        ov.Project.Name,
-			"description": ov.Project.Description,
-			"autopilot":   ov.Project.Autopilot,
-		},
+		"project": projMap,
 		"roles":             roles,
 		"pinned_posts":      pinned,
 		"dag_stats":         ov.DAGStats,

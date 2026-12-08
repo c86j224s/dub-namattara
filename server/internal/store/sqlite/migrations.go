@@ -10,6 +10,7 @@ func Migrate(db *sql.DB) error {
 			name TEXT NOT NULL,
 			description TEXT NOT NULL DEFAULT '',
 			autopilot INTEGER NOT NULL DEFAULT 0,
+			root_path TEXT NOT NULL DEFAULT '',
 			created_at TEXT NOT NULL,
 			updated_at TEXT NOT NULL
 		);`,
@@ -20,6 +21,7 @@ func Migrate(db *sql.DB) error {
 			name TEXT NOT NULL,
 			description TEXT NOT NULL DEFAULT '',
 			scope_json TEXT NOT NULL DEFAULT '{}',
+			launcher_json TEXT NOT NULL DEFAULT '{}',
 			is_human INTEGER NOT NULL DEFAULT 0,
 			created_at TEXT NOT NULL,
 			updated_at TEXT NOT NULL,
@@ -181,6 +183,8 @@ func Migrate(db *sql.DB) error {
 	}
 	for _, col := range []struct{ table, name, typ string }{
 		{"projects", "autopilot", "INTEGER NOT NULL DEFAULT 0"},
+		{"projects", "root_path", "TEXT NOT NULL DEFAULT ''"},
+		{"roles", "launcher_json", "TEXT NOT NULL DEFAULT '{}'"},
 		{"mentions", "read_at", "TEXT"},
 		{"agent_sessions", "model", "TEXT NOT NULL DEFAULT ''"},
 		{"agent_sessions", "reasoning_effort", "TEXT NOT NULL DEFAULT ''"},

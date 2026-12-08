@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"dub-namattara/server/internal/domain"
@@ -13,6 +15,24 @@ type CreateProjectInput struct {
 	Slug        string `json:"slug"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	RootPath    string `json:"root_path,omitempty"`
+}
+
+func normalizeRootPath(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if trimmed == "~" || strings.HasPrefix(trimmed, "~/") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if trimmed == "~" {
+				trimmed = home
+			} else {
+				trimmed = filepath.Join(home, trimmed[2:])
+			}
+		}
+	}
+	return filepath.Clean(trimmed)
 }
 
 func (s *Service) CreateProject(ctx context.Context, in CreateProjectInput) (domain.Project, domain.Role, error) {
@@ -34,6 +54,7 @@ func (s *Service) CreateProject(ctx context.Context, in CreateProjectInput) (dom
 		Slug:        slug,
 		Name:        name,
 		Description: strings.TrimSpace(in.Description),
+		RootPath:    normalizeRootPath(in.RootPath),
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}
@@ -67,8 +88,8 @@ func (s *Service) CreateProject(ctx context.Context, in CreateProjectInput) (dom
 	defer func() { _ = tx.Rollback() }()
 
 	_, err = tx.ExecContext(ctx,
-		`INSERT INTO projects (id, slug, name, description, autopilot, created_at, updated_at) VALUES (?, ?, ?, ?, 0, ?, ?)`,
-		proj.ID, proj.Slug, proj.Name, proj.Description, formatTime(now), formatTime(now),
+		`INSERT INTO projects (id, slug, name, description, autopilot, root_path, created_at, updated_at) VALUES (?, ?, ?, ?, 0, ?, ?, ?)`,
+		proj.ID, proj.Slug, proj.Name, proj.Description, proj.RootPath, formatTime(now), formatTime(now),
 	)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
@@ -107,7 +128,7 @@ func (s *Service) CreateProject(ctx context.Context, in CreateProjectInput) (dom
 
 func (s *Service) ListProjects(ctx context.Context) ([]domain.Project, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, slug, name, description, autopilot, created_at, updated_at FROM projects ORDER BY created_at DESC`,
+		`SELECT id, slug, name, description, autopilot, root_path, created_at, updated_at FROM projects ORDER BY created_at DESC`,
 	)
 	if err != nil {
 		return nil, err
@@ -118,7 +139,7 @@ func (s *Service) ListProjects(ctx context.Context) ([]domain.Project, error) {
 		var p domain.Project
 		var autopilotInt int
 		var ca, ua string
-		if err := rows.Scan(&p.ID, &p.Slug, &p.Name, &p.Description, &autopilotInt, &ca, &ua); err != nil {
+		if err := rows.Scan(&p.ID, &p.Slug, &p.Name, &p.Description, &autopilotInt, &p.RootPath, &ca, &ua); err != nil {
 			return nil, err
 		}
 		p.Autopilot = autopilotInt == 1
@@ -138,9 +159,9 @@ func (s *Service) ResolveProject(ctx context.Context, idOrSlug string) (domain.P
 	var autopilotInt int
 	var ca, ua string
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, slug, name, description, autopilot, created_at, updated_at FROM projects WHERE id = ? OR slug = ?`,
+		`SELECT id, slug, name, description, autopilot, root_path, created_at, updated_at FROM projects WHERE id = ? OR slug = ?`,
 		key, normalizeSlug(key),
-	).Scan(&p.ID, &p.Slug, &p.Name, &p.Description, &autopilotInt, &ca, &ua)
+	).Scan(&p.ID, &p.Slug, &p.Name, &p.Description, &autopilotInt, &p.RootPath, &ca, &ua)
 	if err == sql.ErrNoRows {
 		return domain.Project{}, fmt.Errorf("%w: project %q", domain.ErrNotFound, idOrSlug)
 	}
@@ -178,6 +199,31 @@ func (s *Service) SetProjectAutopilot(ctx context.Context, projectID string, aut
 
 	s.recordActivity(ctx, proj.ID, actor, "project.autopilot_changed", "project", proj.ID, false,
 		fmt.Sprintf("Project autopilot set to %v", autopilot), map[string]any{"autopilot": autopilot})
+	return proj, nil
+}
+
+func (s *Service) SetProjectRootPath(ctx context.Context, projectID, rootPath, actorRoleID, actorSessID string) (domain.Project, error) {
+	proj, err := s.ResolveProject(ctx, projectID)
+	if err != nil {
+		return domain.Project{}, err
+	}
+	actor, err := s.resolveActor(ctx, proj.ID, actorRoleID, actorSessID)
+	if err != nil {
+		return domain.Project{}, err
+	}
+	cleaned := normalizeRootPath(rootPath)
+	now := nowUTC()
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE projects SET root_path = ?, updated_at = ? WHERE id = ?`,
+		cleaned, formatTime(now), proj.ID,
+	); err != nil {
+		return domain.Project{}, err
+	}
+	proj.RootPath = cleaned
+	proj.UpdatedAt = now
+
+	s.recordActivity(ctx, proj.ID, actor, "project.root_path_changed", "project", proj.ID, false,
+		fmt.Sprintf("Project root path set to %q", cleaned), map[string]any{"root_path": cleaned})
 	return proj, nil
 }
 

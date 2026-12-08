@@ -4,6 +4,7 @@ class Project {
   final String name;
   final String description;
   final bool autopilot;
+  final String rootPath;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -13,6 +14,7 @@ class Project {
     required this.name,
     required this.description,
     this.autopilot = false,
+    this.rootPath = '',
     required this.createdAt,
     required this.updatedAt,
   });
@@ -23,6 +25,7 @@ class Project {
         name: j['name'] as String? ?? '',
         description: j['description'] as String? ?? '',
         autopilot: j['autopilot'] as bool? ?? false,
+        rootPath: j['root_path'] as String? ?? '',
         createdAt: DateTime.tryParse(j['created_at'] as String? ?? '') ?? DateTime.now(),
         updatedAt: DateTime.tryParse(j['updated_at'] as String? ?? '') ?? DateTime.now(),
       );
@@ -103,6 +106,47 @@ class AgentSession {
       );
 }
 
+class RoleLauncher {
+  final String agent;
+  final String model;
+  final String effort;
+  final String permissionMode;
+  final String workdir;
+  final String lastSessionId;
+
+  const RoleLauncher({
+    this.agent = 'claude',
+    this.model = '',
+    this.effort = '',
+    this.permissionMode = 'unattended',
+    this.workdir = '',
+    this.lastSessionId = '',
+  });
+
+  factory RoleLauncher.fromJson(Map<String, dynamic>? j) {
+    if (j == null) return const RoleLauncher();
+    final rawAgent = (j['agent'] as String? ?? '').trim();
+    final rawPerm = (j['permission_mode'] as String? ?? '').trim();
+    return RoleLauncher(
+      agent: rawAgent.isEmpty ? 'claude' : rawAgent,
+      model: j['model'] as String? ?? '',
+      effort: j['effort'] as String? ?? '',
+      permissionMode: rawPerm.isEmpty ? 'unattended' : rawPerm,
+      workdir: j['workdir'] as String? ?? '',
+      lastSessionId: j['last_session_id'] as String? ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'agent': agent,
+        'model': model,
+        'effort': effort,
+        'permission_mode': permissionMode,
+        'workdir': workdir,
+        'last_session_id': lastSessionId,
+      };
+}
+
 class Role {
   final String id;
   final String projectId;
@@ -110,6 +154,7 @@ class Role {
   final String name;
   final String description;
   final RoleScope scope;
+  final RoleLauncher launcher;
   final bool isHuman;
   final List<AgentSession> sessions;
 
@@ -120,9 +165,12 @@ class Role {
     required this.name,
     required this.description,
     required this.scope,
+    this.launcher = const RoleLauncher(),
     required this.isHuman,
     this.sessions = const [],
   });
+
+  bool get isLaunchable => !isHuman && slug != 'human' && slug != 'chief';
 
   factory Role.fromJson(Map<String, dynamic> j) => Role(
         id: j['id'] as String? ?? '',
@@ -131,6 +179,7 @@ class Role {
         name: j['name'] as String? ?? '',
         description: j['description'] as String? ?? '',
         scope: RoleScope.fromJson(j['scope'] as Map<String, dynamic>?),
+        launcher: RoleLauncher.fromJson(j['launcher'] as Map<String, dynamic>?),
         isHuman: j['is_human'] as bool? ?? false,
         sessions: (j['sessions'] as List<dynamic>? ?? [])
             .map((e) => AgentSession.fromJson(e as Map<String, dynamic>))
@@ -482,5 +531,150 @@ class ActivityEvent {
         crossDomain: j['cross_domain'] as bool? ?? false,
         summary: j['summary'] as String? ?? '',
         createdAt: DateTime.tryParse(j['created_at'] as String? ?? '') ?? DateTime.now(),
+      );
+}
+
+class FsEntry {
+  final String name;
+  final String path;
+  final bool isDir;
+
+  const FsEntry({
+    required this.name,
+    required this.path,
+    required this.isDir,
+  });
+
+  factory FsEntry.fromJson(Map<String, dynamic> j) => FsEntry(
+        name: j['name'] as String? ?? '',
+        path: j['path'] as String? ?? '',
+        isDir: j['is_dir'] as bool? ?? false,
+      );
+}
+
+class FsBrowseResult {
+  final String currentPath;
+  final String parentPath;
+  final String homePath;
+  final String cwdPath;
+  final List<FsEntry> entries;
+  final int total;
+  final bool truncated;
+
+  const FsBrowseResult({
+    required this.currentPath,
+    required this.parentPath,
+    required this.homePath,
+    required this.cwdPath,
+    required this.entries,
+    required this.total,
+    required this.truncated,
+  });
+
+  factory FsBrowseResult.fromJson(Map<String, dynamic> j) => FsBrowseResult(
+        currentPath: j['current_path'] as String? ?? '',
+        parentPath: j['parent_path'] as String? ?? '',
+        homePath: j['home_path'] as String? ?? '',
+        cwdPath: j['cwd_path'] as String? ?? '',
+        entries: (j['entries'] as List<dynamic>? ?? [])
+            .map((e) => FsEntry.fromJson(e as Map<String, dynamic>))
+            .toList(),
+        total: j['total'] as int? ?? 0,
+        truncated: j['truncated'] as bool? ?? false,
+      );
+}
+
+class TmuxWindowStatus {
+  final String roleId;
+  final String roleSlug;
+  final String windowName;
+  final String agent;
+  final String permissionMode;
+  final String workdir;
+  final bool running;
+  final bool dead;
+  final int exitCode;
+  final String paneCommand;
+  final String panePid;
+  final bool canResume;
+  final String lastSessionId;
+
+  const TmuxWindowStatus({
+    required this.roleId,
+    required this.roleSlug,
+    required this.windowName,
+    required this.agent,
+    required this.permissionMode,
+    required this.workdir,
+    required this.running,
+    required this.dead,
+    required this.exitCode,
+    required this.paneCommand,
+    required this.panePid,
+    required this.canResume,
+    required this.lastSessionId,
+  });
+
+  factory TmuxWindowStatus.fromJson(Map<String, dynamic> j) => TmuxWindowStatus(
+        roleId: j['role_id'] as String? ?? '',
+        roleSlug: j['role_slug'] as String? ?? '',
+        windowName: j['window_name'] as String? ?? '',
+        agent: j['agent'] as String? ?? 'claude',
+        permissionMode: j['permission_mode'] as String? ?? 'unattended',
+        workdir: j['workdir'] as String? ?? '',
+        running: j['running'] as bool? ?? false,
+        dead: j['dead'] as bool? ?? false,
+        exitCode: j['exit_code'] as int? ?? 0,
+        paneCommand: j['pane_command'] as String? ?? '',
+        panePid: j['pane_pid'] as String? ?? '',
+        canResume: j['can_resume'] as bool? ?? false,
+        lastSessionId: j['last_session_id'] as String? ?? '',
+      );
+}
+
+class TmuxProjectStatus {
+  final bool tmuxAvailable;
+  final String sessionName;
+  final bool sessionRunning;
+  final String attachCommand;
+  final List<TmuxWindowStatus> windows;
+
+  const TmuxProjectStatus({
+    required this.tmuxAvailable,
+    required this.sessionName,
+    required this.sessionRunning,
+    required this.attachCommand,
+    required this.windows,
+  });
+
+  factory TmuxProjectStatus.fromJson(Map<String, dynamic> j) => TmuxProjectStatus(
+        tmuxAvailable: j['tmux_available'] as bool? ?? false,
+        sessionName: j['session_name'] as String? ?? '',
+        sessionRunning: j['session_running'] as bool? ?? false,
+        attachCommand: j['attach_command'] as String? ?? '',
+        windows: (j['windows'] as List<dynamic>? ?? [])
+            .map((e) => TmuxWindowStatus.fromJson(e as Map<String, dynamic>))
+            .toList(),
+      );
+}
+
+class TmuxStopResponse {
+  final List<String> stopped;
+  final List<String> stillRunning;
+  final bool forced;
+  final TmuxProjectStatus status;
+
+  const TmuxStopResponse({
+    required this.stopped,
+    required this.stillRunning,
+    required this.forced,
+    required this.status,
+  });
+
+  factory TmuxStopResponse.fromJson(Map<String, dynamic> j) => TmuxStopResponse(
+        stopped: (j['stopped'] as List<dynamic>? ?? []).map((e) => e.toString()).toList(),
+        stillRunning: (j['still_running'] as List<dynamic>? ?? []).map((e) => e.toString()).toList(),
+        forced: j['forced'] as bool? ?? false,
+        status: TmuxProjectStatus.fromJson(j['status'] as Map<String, dynamic>? ?? const {}),
       );
 }

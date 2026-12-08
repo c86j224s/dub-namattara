@@ -16,6 +16,7 @@ type UpsertRoleInput struct {
 	Name        string
 	Description string
 	Scope       domain.RoleScope
+	Launcher    *domain.RoleLauncher
 	ActorRoleID string
 	ActorSessID string
 }
@@ -57,7 +58,19 @@ func (s *Service) UpsertRole(ctx context.Context, in UpsertRoleInput) (domain.Ro
 	}
 
 	if existingID != "" {
-		if name != "" {
+		if in.Launcher != nil {
+			if name != "" {
+				_, err = s.db.ExecContext(ctx,
+					`UPDATE roles SET name = ?, description = ?, scope_json = ?, launcher_json = ?, updated_at = ? WHERE id = ?`,
+					name, strings.TrimSpace(in.Description), marshalJSON(in.Scope, "{}"), marshalJSON(*in.Launcher, "{}"), formatTime(now), existingID,
+				)
+			} else {
+				_, err = s.db.ExecContext(ctx,
+					`UPDATE roles SET description = ?, scope_json = ?, launcher_json = ?, updated_at = ? WHERE id = ?`,
+					strings.TrimSpace(in.Description), marshalJSON(in.Scope, "{}"), marshalJSON(*in.Launcher, "{}"), formatTime(now), existingID,
+				)
+			}
+		} else if name != "" {
 			_, err = s.db.ExecContext(ctx,
 				`UPDATE roles SET name = ?, description = ?, scope_json = ?, updated_at = ? WHERE id = ?`,
 				name, strings.TrimSpace(in.Description), marshalJSON(in.Scope, "{}"), formatTime(now), existingID,
@@ -80,6 +93,10 @@ func (s *Service) UpsertRole(ctx context.Context, in UpsertRoleInput) (domain.Ro
 		return role, nil
 	}
 
+	var launcher domain.RoleLauncher
+	if in.Launcher != nil {
+		launcher = *in.Launcher
+	}
 	role := domain.Role{
 		ID:          newID(),
 		ProjectID:   proj.ID,
@@ -87,14 +104,15 @@ func (s *Service) UpsertRole(ctx context.Context, in UpsertRoleInput) (domain.Ro
 		Name:        name,
 		Description: strings.TrimSpace(in.Description),
 		Scope:       in.Scope,
+		Launcher:    launcher,
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}
 	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO roles (id, project_id, slug, name, description, scope_json, is_human, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+		`INSERT INTO roles (id, project_id, slug, name, description, scope_json, launcher_json, is_human, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
 		role.ID, role.ProjectID, role.Slug, role.Name, role.Description,
-		marshalJSON(role.Scope, "{}"), formatTime(now), formatTime(now),
+		marshalJSON(role.Scope, "{}"), marshalJSON(role.Launcher, "{}"), formatTime(now), formatTime(now),
 	)
 	if err != nil {
 		return domain.Role{}, err
@@ -106,13 +124,13 @@ func (s *Service) UpsertRole(ctx context.Context, in UpsertRoleInput) (domain.Ro
 
 func (s *Service) GetRole(ctx context.Context, projectID, idOrSlug string) (domain.Role, error) {
 	var r domain.Role
-	var scopeRaw, ca, ua string
+	var scopeRaw, launcherRaw, ca, ua string
 	var isHuman int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, project_id, slug, name, description, scope_json, is_human, created_at, updated_at
+		`SELECT id, project_id, slug, name, description, scope_json, launcher_json, is_human, created_at, updated_at
 		 FROM roles WHERE project_id = ? AND (id = ? OR slug = ?)`,
 		projectID, idOrSlug, normalizeSlug(idOrSlug),
-	).Scan(&r.ID, &r.ProjectID, &r.Slug, &r.Name, &r.Description, &scopeRaw, &isHuman, &ca, &ua)
+	).Scan(&r.ID, &r.ProjectID, &r.Slug, &r.Name, &r.Description, &scopeRaw, &launcherRaw, &isHuman, &ca, &ua)
 	if err == sql.ErrNoRows {
 		return domain.Role{}, fmt.Errorf("%w: role %q", domain.ErrNotFound, idOrSlug)
 	}
@@ -123,6 +141,7 @@ func (s *Service) GetRole(ctx context.Context, projectID, idOrSlug string) (doma
 	r.CreatedAt = parseTime(ca)
 	r.UpdatedAt = parseTime(ua)
 	unmarshalJSON(scopeRaw, &r.Scope)
+	unmarshalJSON(launcherRaw, &r.Launcher)
 	sessions, err := s.ListSessions(ctx, projectID, r.ID, true)
 	if err == nil {
 		r.Sessions = sessions
@@ -136,7 +155,7 @@ func (s *Service) ListRoles(ctx context.Context, projectID string) ([]domain.Rol
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, project_id, slug, name, description, scope_json, is_human, created_at, updated_at
+		`SELECT id, project_id, slug, name, description, scope_json, launcher_json, is_human, created_at, updated_at
 		 FROM roles WHERE project_id = ? ORDER BY is_human DESC, slug ASC`,
 		proj.ID,
 	)
@@ -149,15 +168,16 @@ func (s *Service) ListRoles(ctx context.Context, projectID string) ([]domain.Rol
 	byID := make(map[string]int)
 	for rows.Next() {
 		var r domain.Role
-		var scopeRaw, ca, ua string
+		var scopeRaw, launcherRaw, ca, ua string
 		var isHuman int
-		if err := rows.Scan(&r.ID, &r.ProjectID, &r.Slug, &r.Name, &r.Description, &scopeRaw, &isHuman, &ca, &ua); err != nil {
+		if err := rows.Scan(&r.ID, &r.ProjectID, &r.Slug, &r.Name, &r.Description, &scopeRaw, &launcherRaw, &isHuman, &ca, &ua); err != nil {
 			return nil, err
 		}
 		r.IsHuman = isHuman == 1
 		r.CreatedAt = parseTime(ca)
 		r.UpdatedAt = parseTime(ua)
 		unmarshalJSON(scopeRaw, &r.Scope)
+		unmarshalJSON(launcherRaw, &r.Launcher)
 		r.Sessions = []domain.AgentSession{}
 		byID[r.ID] = len(out)
 		out = append(out, r)
@@ -412,4 +432,63 @@ func (s *Service) DetachAllActiveSessions(ctx context.Context) (int64, error) {
 	}
 	n, _ := res.RowsAffected()
 	return n, nil
+}
+
+func (s *Service) SetRoleLastSessionID(ctx context.Context, projectID, roleID, sessionID string) error {
+	role, err := s.GetRole(ctx, projectID, roleID)
+	if err != nil {
+		return err
+	}
+	role.Launcher.LastSessionID = strings.TrimSpace(sessionID)
+	_, err = s.db.ExecContext(ctx,
+		`UPDATE roles SET launcher_json = ?, updated_at = ? WHERE id = ? AND project_id = ?`,
+		marshalJSON(role.Launcher, "{}"), formatTime(nowUTC()), role.ID, projectID,
+	)
+	return err
+}
+
+func (s *Service) RoleSessionHistoryMap(ctx context.Context, projectID string) (map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT DISTINCT role_id FROM agent_sessions WHERE project_id = ?`,
+		projectID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]bool)
+	for rows.Next() {
+		var rID string
+		if err := rows.Scan(&rID); err != nil {
+			return nil, err
+		}
+		if rID != "" {
+			out[rID] = true
+		}
+	}
+	return out, rows.Err()
+}
+
+func (s *Service) DetachSessionsByLabel(ctx context.Context, projectID, roleID, clientLabel string) (int, error) {
+	nowStr := formatTime(nowUTC())
+	var res sql.Result
+	var err error
+	if strings.TrimSpace(roleID) != "" {
+		res, err = s.db.ExecContext(ctx,
+			`UPDATE agent_sessions SET status = 'detached', detached_at = ?
+			 WHERE project_id = ? AND role_id = ? AND client_label = ? AND status = 'active'`,
+			nowStr, projectID, roleID, clientLabel,
+		)
+	} else {
+		res, err = s.db.ExecContext(ctx,
+			`UPDATE agent_sessions SET status = 'detached', detached_at = ?
+			 WHERE project_id = ? AND client_label LIKE 'tmux-%' AND status = 'active'`,
+			nowStr, projectID,
+		)
+	}
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
 }

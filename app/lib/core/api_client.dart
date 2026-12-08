@@ -103,6 +103,21 @@ class ApiClient {
     return Project.fromJson(res['project'] as Map<String, dynamic>);
   }
 
+  Future<Project> setProjectRootPath(String projectId, String rootPath) async {
+    final res = await _request('PATCH', '/api/v1/projects/$projectId', body: {
+      'root_path': rootPath,
+    });
+    return Project.fromJson(res['project'] as Map<String, dynamic>);
+  }
+
+  Future<FsBrowseResult> browseFilesystem({String? path, bool showHidden = false}) async {
+    final res = await _request('GET', '/api/v1/fs/browse', query: {
+      if (path != null && path.isNotEmpty) 'path': path,
+      if (showHidden) 'show_hidden': 'true',
+    });
+    return FsBrowseResult.fromJson(res);
+  }
+
   Future<List<Role>> listRoles(String projectId) async {
     final res = await _request('GET', '/api/v1/projects/$projectId/roles');
     return (res['roles'] as List<dynamic>? ?? [])
@@ -117,6 +132,7 @@ class ApiClient {
     required String name,
     required String description,
     required RoleScope scope,
+    RoleLauncher? launcher,
   }) async {
     final path = roleId == null || roleId.isEmpty
         ? '/api/v1/projects/$projectId/roles'
@@ -127,12 +143,42 @@ class ApiClient {
       'name': name,
       'description': description,
       'scope': scope.toJson(),
+      if (launcher != null) 'launcher': launcher.toJson(),
     });
     return Role.fromJson(res['role'] as Map<String, dynamic>);
   }
 
   Future<void> detachSession(String projectId, String sessionId) async {
     await _request('POST', '/api/v1/projects/$projectId/sessions/$sessionId/detach');
+  }
+
+  Future<TmuxProjectStatus> getTmuxStatus(String projectId) async {
+    final res = await _request('GET', '/api/v1/projects/$projectId/tmux');
+    return TmuxProjectStatus.fromJson(res);
+  }
+
+  Future<TmuxProjectStatus> startTmux(String projectId, {String? role, bool resume = true}) async {
+    final res = await _request('POST', '/api/v1/projects/$projectId/tmux/start', body: {
+      if (role != null && role.isNotEmpty) 'role': role,
+      'resume': resume,
+    });
+    return TmuxProjectStatus.fromJson(res['status'] as Map<String, dynamic>? ?? const {});
+  }
+
+  Future<TmuxStopResponse> stopTmux(String projectId, {String? role, bool force = false}) async {
+    final res = await _request('POST', '/api/v1/projects/$projectId/tmux/stop', body: {
+      if (role != null && role.isNotEmpty) 'role': role,
+      'force': force,
+    });
+    return TmuxStopResponse.fromJson(res);
+  }
+
+  Future<String> getTmuxLogs(String projectId, String role, {int lines = 120}) async {
+    final res = await _request('GET', '/api/v1/projects/$projectId/tmux/logs', query: {
+      'role': role,
+      'lines': '$lines',
+    });
+    return res['logs'] as String? ?? '';
   }
 
   Future<DAGData> getDAG(String projectId) async {

@@ -80,6 +80,12 @@ final rolesProvider = FutureProvider<List<Role>>((ref) async {
   return ref.watch(apiClientProvider).listRoles(pid);
 });
 
+final tmuxStatusProvider = FutureProvider<TmuxProjectStatus?>((ref) async {
+  final pid = ref.watch(selectedProjectIdProvider);
+  if (pid == null) return null;
+  return ref.watch(apiClientProvider).getTmuxStatus(pid);
+});
+
 final dagProvider = FutureProvider<DAGData>((ref) async {
   final pid = ref.watch(selectedProjectIdProvider);
   if (pid == null) return DAGData(nodes: [], edges: [], links: []);
@@ -296,6 +302,7 @@ final knowledgeHistoryProvider =
 
 void invalidateProjectData(WidgetRef ref) {
   ref.invalidate(rolesProvider);
+  ref.invalidate(tmuxStatusProvider);
   ref.invalidate(dagProvider);
   ref.invalidate(knowledgeProvider);
   ref.invalidate(blackboardProvider);

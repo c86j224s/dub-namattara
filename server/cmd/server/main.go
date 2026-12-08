@@ -48,7 +48,7 @@ func main() {
 		slog.Info("detached stale sessions from previous run", "count", cleaned)
 	}
 	mcpHandler := mcpserver.New(svc)
-	apiHandler := api.NewRouter(svc, hub)
+	apiHandler := api.NewRouter(svc, hub, api.WithMCPBaseURL(localMCPBaseURL(*addr)))
 
 	root := http.NewServeMux()
 	root.Handle("/mcp", mcpHandler)
@@ -201,4 +201,21 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func localMCPBaseURL(listenAddr string) string {
+	addr := strings.TrimSpace(listenAddr)
+	if addr == "" {
+		return "http://127.0.0.1:8787/mcp"
+	}
+	if strings.HasPrefix(addr, ":") {
+		return "http://127.0.0.1" + addr + "/mcp"
+	}
+	if strings.HasPrefix(addr, "0.0.0.0:") {
+		return "http://127.0.0.1:" + strings.TrimPrefix(addr, "0.0.0.0:") + "/mcp"
+	}
+	if strings.HasPrefix(addr, "[::]:") {
+		return "http://127.0.0.1:" + strings.TrimPrefix(addr, "[::]:") + "/mcp"
+	}
+	return "http://" + addr + "/mcp"
 }

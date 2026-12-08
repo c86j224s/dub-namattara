@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -12,18 +15,52 @@ import (
 	"dub-namattara/server/internal/domain"
 	"dub-namattara/server/internal/events"
 	"dub-namattara/server/internal/service"
+	"dub-namattara/server/internal/tmux"
 )
 
 type Handler struct {
-	svc *service.Service
-	hub *events.Hub
+	svc        *service.Service
+	hub        *events.Hub
+	tmux       *tmux.Manager
+	mcpBaseURL string
 }
 
-func NewRouter(svc *service.Service, hub *events.Hub) http.Handler {
-	h := &Handler{svc: svc, hub: hub}
+type Option func(*Handler)
+
+func WithMCPBaseURL(rawURL string) Option {
+	return func(h *Handler) {
+		if strings.TrimSpace(rawURL) != "" {
+			h.mcpBaseURL = strings.TrimSpace(rawURL)
+		}
+	}
+}
+
+func WithTmuxManager(mgr *tmux.Manager) Option {
+	return func(h *Handler) {
+		if mgr != nil {
+			h.tmux = mgr
+		}
+	}
+}
+
+func NewRouter(svc *service.Service, hub *events.Hub, opts ...Option) http.Handler {
+	h := &Handler{
+		svc:        svc,
+		hub:        hub,
+		mcpBaseURL: "http://127.0.0.1:8787/mcp",
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(h)
+		}
+	}
+	if h.tmux == nil {
+		h.tmux = tmux.NewManager(h.mcpBaseURL)
+	}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/v1/health", h.health)
+	mux.HandleFunc("GET /api/v1/fs/browse", h.browseFilesystem)
 	mux.HandleFunc("GET /api/v1/projects", h.listProjects)
 	mux.HandleFunc("POST /api/v1/projects", h.createProject)
 	mux.HandleFunc("PATCH /api/v1/projects/{projectId}", h.updateProject)
@@ -36,6 +73,10 @@ func NewRouter(svc *service.Service, hub *events.Hub) http.Handler {
 
 	mux.HandleFunc("GET /api/v1/projects/{projectId}/sessions", h.listSessions)
 	mux.HandleFunc("POST /api/v1/projects/{projectId}/sessions/{sessionId}/detach", h.detachSession)
+	mux.HandleFunc("GET /api/v1/projects/{projectId}/tmux", h.tmuxStatus)
+	mux.HandleFunc("POST /api/v1/projects/{projectId}/tmux/start", h.tmuxStart)
+	mux.HandleFunc("POST /api/v1/projects/{projectId}/tmux/stop", h.tmuxStop)
+	mux.HandleFunc("GET /api/v1/projects/{projectId}/tmux/logs", h.tmuxLogs)
 
 	mux.HandleFunc("GET /api/v1/projects/{projectId}/dag", h.getDAG)
 	mux.HandleFunc("POST /api/v1/projects/{projectId}/dag/nodes", h.upsertDAGNode)
@@ -160,23 +201,148 @@ func (h *Handler) updateProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Autopilot *bool  `json:"autopilot"`
-		ActorRole string `json:"actor_role"`
+		Autopilot *bool   `json:"autopilot"`
+		RootPath  *string `json:"root_path"`
+		ActorRole string  `json:"actor_role"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, fmt.Errorf("%w: %v", domain.ErrInvalidInput, err))
 		return
 	}
-	if body.Autopilot == nil {
-		writeError(w, fmt.Errorf("%w: autopilot field is required", domain.ErrInvalidInput))
+	if body.Autopilot == nil && body.RootPath == nil {
+		writeError(w, fmt.Errorf("%w: autopilot or root_path field is required", domain.ErrInvalidInput))
 		return
 	}
-	updated, err := h.svc.SetProjectAutopilot(r.Context(), proj.ID, *body.Autopilot, h.actorRoleID(r, proj.ID, body.ActorRole), "")
-	if err != nil {
-		writeError(w, err)
-		return
+	actorRoleID := h.actorRoleID(r, proj.ID, body.ActorRole)
+	updated := proj
+	if body.Autopilot != nil {
+		updated, err = h.svc.SetProjectAutopilot(r.Context(), proj.ID, *body.Autopilot, actorRoleID, "")
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+	}
+	if body.RootPath != nil {
+		updated, err = h.svc.SetProjectRootPath(r.Context(), proj.ID, *body.RootPath, actorRoleID, "")
+		if err != nil {
+			writeError(w, err)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"project": updated})
+}
+
+type fsEntry struct {
+	Name  string `json:"name"`
+	Path  string `json:"path"`
+	IsDir bool   `json:"is_dir"`
+}
+
+func (h *Handler) browseFilesystem(w http.ResponseWriter, r *http.Request) {
+	homeDir, _ := os.UserHomeDir()
+	cwdDir, _ := os.Getwd()
+
+	rawPath := strings.TrimSpace(r.URL.Query().Get("path"))
+	if rawPath == "" {
+		if homeDir != "" {
+			rawPath = homeDir
+		} else if cwdDir != "" {
+			rawPath = cwdDir
+		} else {
+			rawPath = "/"
+		}
+	} else if rawPath == "~" || strings.HasPrefix(rawPath, "~/") {
+		if homeDir != "" {
+			if rawPath == "~" {
+				rawPath = homeDir
+			} else {
+				rawPath = filepath.Join(homeDir, rawPath[2:])
+			}
+		}
+	}
+
+	absPath, err := filepath.Abs(filepath.Clean(rawPath))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("invalid path: %v", err)})
+		return
+	}
+
+	info, err := os.Stat(absPath)
+	if err != nil {
+		switch {
+		case os.IsNotExist(err):
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": fmt.Sprintf("path not found: %s", absPath)})
+		case os.IsPermission(err):
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": fmt.Sprintf("permission denied: %s", absPath)})
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		}
+		return
+	}
+	if !info.IsDir() {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "path is not a directory"})
+		return
+	}
+
+	dirEntries, err := os.ReadDir(absPath)
+	if err != nil {
+		if os.IsPermission(err) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": fmt.Sprintf("permission denied: %s", absPath)})
+		} else {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		}
+		return
+	}
+
+	showHidden := r.URL.Query().Get("show_hidden") == "true"
+	entries := make([]fsEntry, 0, len(dirEntries))
+	for _, e := range dirEntries {
+		name := e.Name()
+		if !showHidden && strings.HasPrefix(name, ".") {
+			continue
+		}
+		fullPath := filepath.Join(absPath, name)
+		isDir := e.IsDir()
+		if !isDir && (e.Type()&os.ModeSymlink != 0) {
+			if st, sErr := os.Stat(fullPath); sErr == nil && st.IsDir() {
+				isDir = true
+			}
+		}
+		entries = append(entries, fsEntry{
+			Name:  name,
+			Path:  fullPath,
+			IsDir: isDir,
+		})
+	}
+
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].IsDir != entries[j].IsDir {
+			return entries[i].IsDir
+		}
+		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
+	})
+
+	const maxEntries = 500
+	total := len(entries)
+	truncated := total > maxEntries
+	if truncated {
+		entries = entries[:maxEntries]
+	}
+
+	parentPath := filepath.Dir(absPath)
+	if parentPath == absPath {
+		parentPath = ""
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"current_path": absPath,
+		"parent_path":  parentPath,
+		"home_path":    homeDir,
+		"cwd_path":     cwdDir,
+		"entries":      entries,
+		"total":        total,
+		"truncated":    truncated,
+	})
 }
 
 func (h *Handler) projectOverview(w http.ResponseWriter, r *http.Request) {
@@ -200,11 +366,12 @@ func (h *Handler) listRoles(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) upsertRole(w http.ResponseWriter, r *http.Request) {
 	projectID := r.PathValue("projectId")
 	var body struct {
-		Slug        string           `json:"slug"`
-		Name        string           `json:"name"`
-		Description string           `json:"description"`
-		Scope       domain.RoleScope `json:"scope"`
-		ActorRole   string           `json:"actor_role"`
+		Slug        string               `json:"slug"`
+		Name        string               `json:"name"`
+		Description string               `json:"description"`
+		Scope       domain.RoleScope     `json:"scope"`
+		Launcher    *domain.RoleLauncher `json:"launcher"`
+		ActorRole   string               `json:"actor_role"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, fmt.Errorf("%w: %v", domain.ErrInvalidInput, err))
@@ -222,6 +389,7 @@ func (h *Handler) upsertRole(w http.ResponseWriter, r *http.Request) {
 		Name:        body.Name,
 		Description: body.Description,
 		Scope:       body.Scope,
+		Launcher:    body.Launcher,
 		ActorRoleID: h.actorRoleID(r, proj.ID, body.ActorRole),
 	})
 	if err != nil {
@@ -840,4 +1008,205 @@ func (h *Handler) inboxCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, check)
+}
+
+func (h *Handler) publishTmuxUpdated(projectID, summary string) {
+	if h.hub == nil || projectID == "" {
+		return
+	}
+	h.hub.Publish(domain.ActivityEvent{
+		ID:         fmt.Sprintf("tmux-%d", time.Now().UnixNano()),
+		ProjectID:  projectID,
+		Action:     "tmux.updated",
+		TargetType: "tmux",
+		TargetID:   projectID,
+		Summary:    summary,
+		CreatedAt:  time.Now().UTC(),
+	})
+}
+
+func (h *Handler) tmuxStatus(w http.ResponseWriter, r *http.Request) {
+	proj, err := h.svc.ResolveProject(r.Context(), r.PathValue("projectId"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	roles, err := h.svc.ListRoles(r.Context(), proj.ID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	hasHistory, _ := h.svc.RoleSessionHistoryMap(r.Context(), proj.ID)
+	st := h.tmux.Status(r.Context(), proj, roles, hasHistory)
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (h *Handler) tmuxStart(w http.ResponseWriter, r *http.Request) {
+	proj, err := h.svc.ResolveProject(r.Context(), r.PathValue("projectId"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var body struct {
+		Role   string `json:"role"`
+		Resume *bool  `json:"resume"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, fmt.Errorf("%w: %v", domain.ErrInvalidInput, err))
+		return
+	}
+	resume := true
+	if body.Resume != nil {
+		resume = *body.Resume
+	}
+	roles, err := h.svc.ListRoles(r.Context(), proj.ID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	hasHistory, _ := h.svc.RoleSessionHistoryMap(r.Context(), proj.ID)
+	opts := tmux.StartOptions{
+		Resume:     resume,
+		HasHistory: hasHistory,
+		OnSessionIDAssigned: func(roleID, cliSessionID string) {
+			_ = h.svc.SetRoleLastSessionID(r.Context(), proj.ID, roleID, cliSessionID)
+		},
+	}
+
+	if roleKey := strings.TrimSpace(body.Role); roleKey != "" {
+		role, err := h.svc.GetRole(r.Context(), proj.ID, roleKey)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		action, err := h.tmux.StartRole(r.Context(), proj, role, opts)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		rolesAfter, _ := h.svc.ListRoles(r.Context(), proj.ID)
+		if rolesAfter == nil {
+			rolesAfter = roles
+		}
+		st := h.tmux.Status(r.Context(), proj, rolesAfter, hasHistory)
+		res := tmux.StartResult{
+			Started: make([]string, 0),
+			Resumed: make([]string, 0),
+			Skipped: make([]string, 0),
+			Status:  st,
+		}
+		switch action {
+		case "started":
+			res.Started = append(res.Started, role.Slug)
+		case "resumed":
+			res.Resumed = append(res.Resumed, role.Slug)
+		default:
+			res.Skipped = append(res.Skipped, role.Slug)
+		}
+		h.publishTmuxUpdated(proj.ID, fmt.Sprintf("tmux %s @%s", action, role.Slug))
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
+
+	res, err := h.tmux.StartAll(r.Context(), proj, roles, opts)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if updatedRoles, rErr := h.svc.ListRoles(r.Context(), proj.ID); rErr == nil {
+		res.Status = h.tmux.Status(r.Context(), proj, updatedRoles, hasHistory)
+	}
+	h.publishTmuxUpdated(proj.ID, "tmux start all")
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) tmuxStop(w http.ResponseWriter, r *http.Request) {
+	proj, err := h.svc.ResolveProject(r.Context(), r.PathValue("projectId"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var body struct {
+		Role  string `json:"role"`
+		Force bool   `json:"force"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, fmt.Errorf("%w: %v", domain.ErrInvalidInput, err))
+		return
+	}
+	roles, err := h.svc.ListRoles(r.Context(), proj.ID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	hasHistory, _ := h.svc.RoleSessionHistoryMap(r.Context(), proj.ID)
+
+	if roleKey := strings.TrimSpace(body.Role); roleKey != "" {
+		role, err := h.svc.GetRole(r.Context(), proj.ID, roleKey)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		res, err := h.tmux.StopRole(r.Context(), proj, role, roles, hasHistory, body.Force)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		if len(res.Stopped) > 0 || body.Force {
+			_, _ = h.svc.DetachSessionsByLabel(r.Context(), proj.ID, role.ID, "tmux-"+role.Slug)
+		}
+		h.publishTmuxUpdated(proj.ID, fmt.Sprintf("tmux stop @%s (force=%v)", role.Slug, body.Force))
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
+
+	res, err := h.tmux.StopAll(r.Context(), proj, roles, hasHistory, body.Force)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if body.Force {
+		_, _ = h.svc.DetachSessionsByLabel(r.Context(), proj.ID, "", "")
+	} else if len(res.Stopped) > 0 {
+		bySlug := make(map[string]string, len(roles))
+		for _, role := range roles {
+			bySlug[role.Slug] = role.ID
+		}
+		for _, slug := range res.Stopped {
+			if rID := bySlug[slug]; rID != "" {
+				_, _ = h.svc.DetachSessionsByLabel(r.Context(), proj.ID, rID, "tmux-"+slug)
+			}
+		}
+	}
+	h.publishTmuxUpdated(proj.ID, fmt.Sprintf("tmux stop all (force=%v)", body.Force))
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) tmuxLogs(w http.ResponseWriter, r *http.Request) {
+	proj, err := h.svc.ResolveProject(r.Context(), r.PathValue("projectId"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	roleKey := strings.TrimSpace(r.URL.Query().Get("role"))
+	if roleKey == "" {
+		writeError(w, fmt.Errorf("%w: role query param is required", domain.ErrInvalidInput))
+		return
+	}
+	role, err := h.svc.GetRole(r.Context(), proj.ID, roleKey)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	lines, _ := strconv.Atoi(r.URL.Query().Get("lines"))
+	logs, err := h.tmux.CapturePane(r.Context(), proj, role, lines)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"role":         role.Slug,
+		"session_name": tmux.SessionName(proj.Slug),
+		"logs":         logs,
+	})
 }

@@ -5,11 +5,87 @@ import '../../core/models.dart';
 import '../../core/providers.dart';
 import '../../core/theme.dart';
 
-class RolesView extends ConsumerWidget {
+class RolesView extends ConsumerStatefulWidget {
   const RolesView({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<RolesView> createState() => _RolesViewState();
+}
+
+class _RolesViewState extends ConsumerState<RolesView> {
+  bool _resumeOnStartAll = true;
+  bool _tmuxBusy = false;
+
+  Future<void> _runTmuxAction(Future<void> Function() action) async {
+    if (_tmuxBusy) return;
+    setState(() => _tmuxBusy = true);
+    try {
+      await action();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('tmux error: $e')));
+      }
+    } finally {
+      if (mounted) setState(() => _tmuxBusy = false);
+    }
+  }
+
+  Future<void> _startAll(String projectId) => _runTmuxAction(() async {
+        final st = await ref.read(apiClientProvider).startTmux(projectId, resume: _resumeOnStartAll);
+        invalidateProjectData(ref);
+        if (mounted) {
+          final running = st.windows.where((w) => w.running).length;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('tmux ${st.sessionName}: $running / ${st.windows.length} worker(s) running'),
+              duration: const Duration(seconds: 2),
+            ),
+          );
+        }
+      });
+
+  Future<void> _stopAll(String projectId, {bool force = false}) => _runTmuxAction(() async {
+        final res = await ref.read(apiClientProvider).stopTmux(projectId, force: force);
+        invalidateProjectData(ref);
+        if (mounted) {
+          final msg = res.stillRunning.isNotEmpty
+              ? 'Still running (${res.stillRunning.join(", ")}). Use Kill All to force terminate.'
+              : (force ? 'Force killed tmux session ${res.status.sessionName}' : 'Stopped tmux session ${res.status.sessionName}');
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), duration: const Duration(seconds: 3)));
+        }
+      });
+
+  Future<void> _startRole(String projectId, Role role, {required bool resume}) => _runTmuxAction(() async {
+        await ref.read(apiClientProvider).startTmux(projectId, role: role.slug, resume: resume);
+        invalidateProjectData(ref);
+      });
+
+  Future<void> _stopRole(String projectId, Role role, {bool force = false}) => _runTmuxAction(() async {
+        final res = await ref.read(apiClientProvider).stopTmux(projectId, role: role.slug, force: force);
+        invalidateProjectData(ref);
+        if (mounted && res.stillRunning.isNotEmpty) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('@${role.slug} ignored graceful stop — click Kill to force terminate.'),
+              duration: const Duration(seconds: 3),
+            ),
+          );
+        }
+      });
+
+  Future<void> _openLogsDialog(String projectId, String sessionName, Role role) async {
+    await showDialog<void>(
+      context: context,
+      builder: (_) => _TmuxLogsDialog(
+        projectId: projectId,
+        sessionName: sessionName,
+        role: role,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final projectId = ref.watch(selectedProjectIdProvider);
     if (projectId == null) {
       return const EmptyStatePanel(
@@ -19,11 +95,17 @@ class RolesView extends ConsumerWidget {
       );
     }
     final rolesAsync = ref.watch(rolesProvider);
+    final tmuxAsync = ref.watch(tmuxStatusProvider);
     final projectsAsync = ref.watch(projectsProvider);
     final currentProject = projectsAsync.asData?.value.where((p) => p.id == projectId).firstOrNull;
     final rolesList = rolesAsync.asData?.value ?? const <Role>[];
     final totalSessions = rolesList.fold<int>(0, (sum, r) => sum + r.sessions.length);
     final activeClients = rolesList.expand((r) => r.sessions.map((s) => s.clientType)).toSet().length;
+    final launchableCount = rolesList.where((r) => r.isLaunchable).length;
+    final tmuxStatus = tmuxAsync.asData?.value;
+    final tmuxByRoleId = {
+      for (final w in tmuxStatus?.windows ?? const <TmuxWindowStatus>[]) w.roleId: w,
+    };
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -46,12 +128,33 @@ class RolesView extends ConsumerWidget {
           ],
           actions: [
             FilledButton.icon(
-              onPressed: () => _showRoleDialog(context, ref, projectId),
+              onPressed: () => _showRoleDialog(context, ref, projectId, project: currentProject),
               icon: const Icon(Icons.add, size: 17),
               label: const Text('New Role'),
             ),
           ],
         ),
+        if (launchableCount > 0)
+          _TmuxFleetBar(
+            projectSlug: currentProject?.slug ?? projectId,
+            status: tmuxStatus,
+            launchableCount: launchableCount,
+            busy: _tmuxBusy,
+            resumeOnStartAll: _resumeOnStartAll,
+            onToggleResume: (v) => setState(() => _resumeOnStartAll = v),
+            onStartAll: () => _startAll(projectId),
+            onStopAll: () => _stopAll(projectId, force: false),
+            onKillAll: () => _stopAll(projectId, force: true),
+            onCopyAttach: () {
+              final cmd = tmuxStatus?.attachCommand.isNotEmpty == true
+                  ? tmuxStatus!.attachCommand
+                  : 'tmux attach -t dub-${currentProject?.slug ?? projectId}';
+              Clipboard.setData(ClipboardData(text: cmd));
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text('Copied: $cmd'), duration: const Duration(seconds: 2)),
+              );
+            },
+          ),
         Expanded(
           child: rolesAsync.when(
             loading: () => const Center(child: CircularProgressIndicator()),
@@ -63,7 +166,7 @@ class RolesView extends ConsumerWidget {
                   title: 'No roles configured yet.',
                   subtitle: 'Create agent roles like @architect, @backend, @frontend, or @qa.',
                   action: FilledButton.icon(
-                    onPressed: () => _showRoleDialog(context, ref, projectId),
+                    onPressed: () => _showRoleDialog(context, ref, projectId, project: currentProject),
                     icon: const Icon(Icons.add),
                     label: const Text('New Role'),
                   ),
@@ -73,22 +176,39 @@ class RolesView extends ConsumerWidget {
                 padding: const EdgeInsets.all(20),
                 gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
                   maxCrossAxisExtent: 440,
-                  mainAxisExtent: 356,
+                  mainAxisExtent: 396,
                   crossAxisSpacing: 16,
                   mainAxisSpacing: 16,
                 ),
                 itemCount: roles.length,
                 itemBuilder: (context, idx) {
                   final role = roles[idx];
+                  final tWin = tmuxByRoleId[role.id];
                   return _RoleCard(
                     role: role,
                     projectSlug: currentProject?.slug ?? projectId,
-                    onEdit: () => _showRoleDialog(context, ref, projectId, existing: role),
+                    tmuxWindow: tWin,
+                    tmuxBusy: _tmuxBusy,
+                    tmuxAvailable: tmuxStatus?.tmuxAvailable ?? true,
+                    onEdit: () => _showRoleDialog(context, ref, projectId, existing: role, project: currentProject),
                     onConfig: () => _showMcpConfigDialog(context, ref, currentProject?.slug ?? projectId, role.slug),
                     onDetachSession: (sid) async {
                       await ref.read(apiClientProvider).detachSession(projectId, sid);
                       invalidateProjectData(ref);
                     },
+                    onStartTmux: role.isLaunchable
+                        ? (resume) => _startRole(projectId, role, resume: resume)
+                        : null,
+                    onStopTmux: role.isLaunchable
+                        ? (force) => _stopRole(projectId, role, force: force)
+                        : null,
+                    onViewLogs: role.isLaunchable
+                        ? () => _openLogsDialog(
+                              projectId,
+                              tmuxStatus?.sessionName ?? 'dub-${currentProject?.slug ?? projectId}',
+                              role,
+                            )
+                        : null,
                   );
                 },
               );
@@ -99,53 +219,30 @@ class RolesView extends ConsumerWidget {
     );
   }
 
-  Future<void> _showRoleDialog(BuildContext context, WidgetRef ref, String projectId, {Role? existing}) async {
-    final slugCtrl = TextEditingController(text: existing?.slug ?? '');
-    final nameCtrl = TextEditingController(text: existing?.name ?? '');
-    final descCtrl = TextEditingController(text: existing?.description ?? '');
-    final pathsCtrl = TextEditingController(text: existing?.scope.paths.join(', ') ?? '');
-    final tagsCtrl = TextEditingController(text: existing?.scope.tags.join(', ') ?? '');
-
-    final ok = await showDialog<bool>(
+  Future<void> _showRoleDialog(
+    BuildContext context,
+    WidgetRef ref,
+    String projectId, {
+    Role? existing,
+    Project? project,
+  }) async {
+    final result = await showDialog<_RoleFormData>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(existing == null ? 'Create Role' : 'Edit Role @${existing.slug}'),
-        content: SizedBox(
-          width: 430,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: slugCtrl,
-                enabled: existing == null,
-                decoration: const InputDecoration(labelText: 'Slug (e.g. backend, frontend, qa)'),
-              ),
-              const SizedBox(height: 10),
-              TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Display Name')),
-              const SizedBox(height: 10),
-              TextField(controller: descCtrl, maxLines: 2, decoration: const InputDecoration(labelText: 'Responsibilities')),
-              const SizedBox(height: 10),
-              TextField(controller: pathsCtrl, decoration: const InputDecoration(labelText: 'Owned Paths (comma separated)')),
-              const SizedBox(height: 10),
-              TextField(controller: tagsCtrl, decoration: const InputDecoration(labelText: 'Domain Tags (comma separated)')),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save')),
-        ],
+      builder: (ctx) => _RoleEditorDialog(
+        projectId: projectId,
+        existing: existing,
+        initialProjectRoot: project?.rootPath ?? '',
       ),
     );
-    if (ok == true) {
-      List<String> splitCsv(String s) => s.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+    if (result != null) {
       await ref.read(apiClientProvider).upsertRole(
             projectId,
             roleId: existing?.id,
-            slug: slugCtrl.text.trim(),
-            name: nameCtrl.text.trim(),
-            description: descCtrl.text.trim(),
-            scope: RoleScope(paths: splitCsv(pathsCtrl.text), tags: splitCsv(tagsCtrl.text)),
+            slug: result.slug,
+            name: result.name,
+            description: result.description,
+            scope: RoleScope(paths: result.paths, tags: result.tags),
+            launcher: result.launcher,
           );
       invalidateProjectData(ref);
     }
@@ -283,22 +380,53 @@ class RolesView extends ConsumerWidget {
 class _RoleCard extends StatelessWidget {
   final Role role;
   final String projectSlug;
+  final TmuxWindowStatus? tmuxWindow;
+  final bool tmuxBusy;
+  final bool tmuxAvailable;
   final VoidCallback onEdit;
   final VoidCallback onConfig;
   final Future<void> Function(String sessionId) onDetachSession;
+  final Future<void> Function(bool resume)? onStartTmux;
+  final Future<void> Function(bool force)? onStopTmux;
+  final VoidCallback? onViewLogs;
 
   const _RoleCard({
     required this.role,
     required this.projectSlug,
+    this.tmuxWindow,
+    this.tmuxBusy = false,
+    this.tmuxAvailable = true,
     required this.onEdit,
     required this.onConfig,
     required this.onDetachSession,
+    this.onStartTmux,
+    this.onStopTmux,
+    this.onViewLogs,
   });
+
+  String _agentClientKey(String agent) {
+    switch (agent) {
+      case 'claude':
+        return 'claude-code';
+      case 'codex':
+        return 'codex';
+      case 'antigravity':
+        return 'antigravity';
+      default:
+        return 'custom';
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final roleCol = AppTheme.roleColor(role.slug);
     final isOnline = role.sessions.isNotEmpty;
+    final tRunning = tmuxWindow?.running ?? false;
+    final tDead = tmuxWindow?.dead ?? false;
+    final canResume = tmuxWindow?.canResume ?? role.launcher.lastSessionId.isNotEmpty;
+    final agentName = role.launcher.agent.isEmpty ? 'claude' : role.launcher.agent;
+    final permMode = role.launcher.permissionMode.isEmpty ? 'unattended' : role.launcher.permissionMode;
+    final agentCol = AppTheme.clientColor(_agentClientKey(agentName));
 
     return HoverCard(
       accentColor: isOnline ? roleCol : AppTheme.borderBright,
@@ -381,14 +509,53 @@ class _RoleCard extends StatelessWidget {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 8),
                   Text(
                     role.description.isEmpty ? 'No description provided.' : role.description,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontSize: 12.5, color: Colors.white70, height: 1.35),
                   ),
-                  const SizedBox(height: 10),
+                  if (role.isLaunchable) ...[
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: agentCol.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: agentCol.withValues(alpha: 0.4)),
+                          ),
+                          child: Text(
+                            agentName,
+                            style: AppTheme.monoStyle.copyWith(fontSize: 10, fontWeight: FontWeight.w700, color: agentCol),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: AppTheme.bg,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: AppTheme.border),
+                          ),
+                          child: Text(
+                            permMode,
+                            style: AppTheme.monoStyle.copyWith(fontSize: 10, color: Colors.white60),
+                          ),
+                        ),
+                        const Spacer(),
+                        if (tRunning)
+                          const StatusBadge(label: 'TMUX LIVE', color: AppTheme.emerald, dot: true)
+                        else if (tDead)
+                          StatusBadge(label: 'EXITED (${tmuxWindow?.exitCode ?? 0})', color: AppTheme.rose)
+                        else if (canResume)
+                          const StatusBadge(label: 'RESUMABLE', color: AppTheme.cyan),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 8),
                   if (role.scope.paths.isNotEmpty || role.scope.tags.isNotEmpty)
                     SizedBox(
                       height: 26,
@@ -430,7 +597,7 @@ class _RoleCard extends StatelessWidget {
                   const Divider(),
                   const SizedBox(height: 8),
                   SizedBox(
-                    height: 86,
+                    height: 82,
                     child: role.sessions.isEmpty
                         ? const Align(
                             alignment: Alignment.centerLeft,
@@ -448,30 +615,128 @@ class _RoleCard extends StatelessWidget {
                             ),
                           ),
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 8),
                   Row(
                     children: [
-                      Expanded(
-                        child: FilledButton.tonalIcon(
-                          style: FilledButton.styleFrom(
-                            backgroundColor: roleCol.withValues(alpha: 0.14),
-                            foregroundColor: roleCol,
+                      if (role.isLaunchable) ...[
+                        if (tRunning) ...[
+                          FilledButton.tonalIcon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: AppTheme.amber.withValues(alpha: 0.18),
+                              foregroundColor: AppTheme.amber,
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                            ),
+                            onPressed: tmuxBusy || !tmuxAvailable ? null : () => onStopTmux?.call(false),
+                            icon: const Icon(Icons.stop_circle_outlined, size: 15),
+                            label: const Text('Stop', style: TextStyle(fontSize: 11.5)),
+                          ),
+                          const SizedBox(width: 4),
+                          Tooltip(
+                            message: 'Force kill tmux window',
+                            child: IconButton.outlined(
+                              visualDensity: VisualDensity.compact,
+                              style: IconButton.styleFrom(
+                                foregroundColor: AppTheme.rose,
+                                side: BorderSide(color: AppTheme.rose.withValues(alpha: 0.45)),
+                              ),
+                              onPressed: tmuxBusy || !tmuxAvailable ? null : () => onStopTmux?.call(true),
+                              icon: const Icon(Icons.power_settings_new, size: 16),
+                            ),
+                          ),
+                        ] else ...[
+                          FilledButton.tonalIcon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: AppTheme.emerald.withValues(alpha: 0.18),
+                              foregroundColor: AppTheme.emerald,
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                            ),
+                            onPressed: tmuxBusy || !tmuxAvailable ? null : () => onStartTmux?.call(canResume),
+                            icon: Icon(canResume ? Icons.play_circle_outline : Icons.play_arrow, size: 15),
+                            label: Text(canResume ? 'Resume' : 'Start', style: const TextStyle(fontSize: 11.5)),
+                          ),
+                          if (canResume) ...[
+                            const SizedBox(width: 4),
+                            Tooltip(
+                              message: 'Start fresh session (ignore previous)',
+                              child: IconButton.outlined(
+                                visualDensity: VisualDensity.compact,
+                                onPressed: tmuxBusy || !tmuxAvailable ? null : () => onStartTmux?.call(false),
+                                icon: const Icon(Icons.restart_alt, size: 16),
+                              ),
+                            ),
+                          ],
+                          if (tDead) ...[
+                            const SizedBox(width: 4),
+                            Tooltip(
+                              message: 'Close exited tmux window',
+                              child: IconButton.outlined(
+                                visualDensity: VisualDensity.compact,
+                                style: IconButton.styleFrom(
+                                  foregroundColor: AppTheme.rose,
+                                  side: BorderSide(color: AppTheme.rose.withValues(alpha: 0.45)),
+                                ),
+                                onPressed: tmuxBusy || !tmuxAvailable ? null : () => onStopTmux?.call(true),
+                                icon: const Icon(Icons.close, size: 15),
+                              ),
+                            ),
+                          ],
+                        ],
+                        if (tRunning || tDead) ...[
+                          const SizedBox(width: 4),
+                          Tooltip(
+                            message: 'View tmux pane logs',
+                            child: IconButton.outlined(
+                              visualDensity: VisualDensity.compact,
+                              onPressed: onViewLogs,
+                              icon: const Icon(Icons.terminal, size: 15),
+                            ),
+                          ),
+                        ],
+                        const Spacer(),
+                        Tooltip(
+                          message: 'MCP Config',
+                          child: IconButton.filledTonal(
+                            visualDensity: VisualDensity.compact,
+                            style: IconButton.styleFrom(
+                              backgroundColor: roleCol.withValues(alpha: 0.14),
+                              foregroundColor: roleCol,
+                            ),
+                            onPressed: onConfig,
+                            icon: const Icon(Icons.hub_outlined, size: 16),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Tooltip(
+                          message: 'Edit role & launcher',
+                          child: IconButton.outlined(
+                            visualDensity: VisualDensity.compact,
+                            onPressed: onEdit,
+                            icon: const Icon(Icons.tune, size: 16),
+                          ),
+                        ),
+                      ] else ...[
+                        Expanded(
+                          child: FilledButton.tonalIcon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: roleCol.withValues(alpha: 0.14),
+                              foregroundColor: roleCol,
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            ),
+                            onPressed: onConfig,
+                            icon: const Icon(Icons.hub_outlined, size: 15),
+                            label: const Text('MCP Config', style: TextStyle(fontSize: 12)),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
                             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                           ),
-                          onPressed: onConfig,
-                          icon: const Icon(Icons.hub_outlined, size: 15),
-                          label: const Text('MCP Config', style: TextStyle(fontSize: 12)),
+                          onPressed: onEdit,
+                          icon: const Icon(Icons.tune, size: 15),
+                          label: const Text('Edit', style: TextStyle(fontSize: 12)),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                        ),
-                        onPressed: onEdit,
-                        icon: const Icon(Icons.tune, size: 15),
-                        label: const Text('Edit', style: TextStyle(fontSize: 12)),
-                      ),
+                      ],
                     ],
                   ),
                 ],
@@ -585,6 +850,1093 @@ class _SessionTelemetryTile extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _TmuxFleetBar extends StatelessWidget {
+  final String projectSlug;
+  final TmuxProjectStatus? status;
+  final int launchableCount;
+  final bool busy;
+  final bool resumeOnStartAll;
+  final ValueChanged<bool> onToggleResume;
+  final VoidCallback onStartAll;
+  final VoidCallback onStopAll;
+  final VoidCallback onKillAll;
+  final VoidCallback onCopyAttach;
+
+  const _TmuxFleetBar({
+    required this.projectSlug,
+    required this.status,
+    required this.launchableCount,
+    required this.busy,
+    required this.resumeOnStartAll,
+    required this.onToggleResume,
+    required this.onStartAll,
+    required this.onStopAll,
+    required this.onKillAll,
+    required this.onCopyAttach,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final available = status?.tmuxAvailable ?? true;
+    final runningCount = status?.windows.where((w) => w.running).length ?? 0;
+    final sessName = status?.sessionName.isNotEmpty == true ? status!.sessionName : 'dub-$projectSlug';
+    final sessRunning = status?.sessionRunning ?? false;
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+      decoration: const BoxDecoration(
+        color: AppTheme.surface,
+        border: Border(bottom: BorderSide(color: AppTheme.border)),
+      ),
+      child: Wrap(
+        spacing: 10,
+        runSpacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(
+              color: (sessRunning ? AppTheme.emerald : AppTheme.bg).withValues(alpha: sessRunning ? 0.14 : 0.8),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: sessRunning ? AppTheme.emerald.withValues(alpha: 0.45) : AppTheme.borderBright,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.terminal, size: 14, color: sessRunning ? AppTheme.emerald : Colors.white60),
+                const SizedBox(width: 6),
+                Text(
+                  'tmux: $sessName',
+                  style: AppTheme.monoStyle.copyWith(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: sessRunning ? AppTheme.emerald : Colors.white70,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  '$runningCount / $launchableCount active',
+                  style: AppTheme.monoStyle.copyWith(fontSize: 11, color: Colors.white54),
+                ),
+              ],
+            ),
+          ),
+          if (!available)
+            const StatusBadge(label: 'tmux not installed', color: AppTheme.rose),
+          FilterChip(
+            label: const Text('Resume prev', style: TextStyle(fontSize: 11.5)),
+            selected: resumeOnStartAll,
+            visualDensity: VisualDensity.compact,
+            onSelected: busy ? null : onToggleResume,
+          ),
+          FilledButton.tonalIcon(
+            style: FilledButton.styleFrom(
+              backgroundColor: AppTheme.emerald.withValues(alpha: 0.16),
+              foregroundColor: AppTheme.emerald,
+              visualDensity: VisualDensity.compact,
+            ),
+            onPressed: busy || !available ? null : onStartAll,
+            icon: const Icon(Icons.play_arrow, size: 16),
+            label: Text(busy ? 'Working...' : 'Start All', style: const TextStyle(fontSize: 12)),
+          ),
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+              foregroundColor: AppTheme.amber,
+              side: BorderSide(color: AppTheme.amber.withValues(alpha: 0.45)),
+              visualDensity: VisualDensity.compact,
+            ),
+            onPressed: busy || !available || !sessRunning ? null : onStopAll,
+            icon: const Icon(Icons.stop_circle_outlined, size: 15),
+            label: const Text('Stop All', style: TextStyle(fontSize: 12)),
+          ),
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+              foregroundColor: AppTheme.rose,
+              side: BorderSide(color: AppTheme.rose.withValues(alpha: 0.45)),
+              visualDensity: VisualDensity.compact,
+            ),
+            onPressed: busy || !available || !sessRunning ? null : onKillAll,
+            icon: const Icon(Icons.power_settings_new, size: 15),
+            label: const Text('Kill All', style: TextStyle(fontSize: 12)),
+          ),
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
+            onPressed: onCopyAttach,
+            icon: const Icon(Icons.copy, size: 14),
+            label: const Text('Copy attach', style: TextStyle(fontSize: 12)),
+          ),
+          const Text(
+            'Excludes @human & @chief',
+            style: TextStyle(fontSize: 11, color: Colors.white38),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TmuxLogsDialog extends ConsumerStatefulWidget {
+  final String projectId;
+  final String sessionName;
+  final Role role;
+
+  const _TmuxLogsDialog({
+    required this.projectId,
+    required this.sessionName,
+    required this.role,
+  });
+
+  @override
+  ConsumerState<_TmuxLogsDialog> createState() => _TmuxLogsDialogState();
+}
+
+class _TmuxLogsDialogState extends ConsumerState<_TmuxLogsDialog> {
+  String _logs = '';
+  bool _loading = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
+
+  Future<void> _refresh() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final text = await ref.read(apiClientProvider).getTmuxLogs(widget.projectId, widget.role.slug, lines: 150);
+      if (!mounted) return;
+      setState(() {
+        _logs = text;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e.toString();
+        _loading = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final attachCmd = 'tmux attach -t ${widget.sessionName}:${widget.role.slug}';
+    final hasTrustPrompt = _logs.toLowerCase().contains('trust this folder');
+    return AlertDialog(
+      title: Row(
+        children: [
+          const Icon(Icons.terminal, size: 20, color: AppTheme.cyan),
+          const SizedBox(width: 10),
+          Expanded(child: Text('tmux @${widget.role.slug} (${widget.sessionName})')),
+          IconButton(
+            tooltip: 'Refresh pane output',
+            onPressed: _loading ? null : _refresh,
+            icon: const Icon(Icons.refresh, size: 18),
+          ),
+        ],
+      ),
+      content: SizedBox(
+        width: 720,
+        height: 440,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (hasTrustPrompt) ...[
+              Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: AppTheme.amber.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: AppTheme.amber.withValues(alpha: 0.5)),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.security_outlined, size: 16, color: AppTheme.amber),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        "Workspace trust prompt detected — run 'tmux attach -t ${widget.sessionName}' once to confirm folder trust.",
+                        style: const TextStyle(fontSize: 12, color: AppTheme.amber),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            Expanded(
+              child: Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppTheme.bg,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppTheme.border),
+                ),
+                child: _loading
+                    ? const Center(child: CircularProgressIndicator())
+                    : _error != null
+                        ? Center(child: Text(_error!, style: const TextStyle(color: AppTheme.rose)))
+                        : SingleChildScrollView(
+                            reverse: true,
+                            child: SelectableText(
+                              _logs.trim().isEmpty ? '(pane output is empty)' : _logs,
+                              style: AppTheme.monoStyle.copyWith(fontSize: 12, height: 1.4, color: Colors.white70),
+                            ),
+                          ),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        OutlinedButton.icon(
+          onPressed: () {
+            Clipboard.setData(ClipboardData(text: attachCmd));
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('Copied: $attachCmd'), duration: const Duration(seconds: 2)),
+            );
+          },
+          icon: const Icon(Icons.copy, size: 15),
+          label: const Text('Copy attach'),
+        ),
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close')),
+      ],
+    );
+  }
+}
+
+class _RoleFormData {
+  final String slug;
+  final String name;
+  final String description;
+  final List<String> paths;
+  final List<String> tags;
+  final RoleLauncher? launcher;
+
+  const _RoleFormData({
+    required this.slug,
+    required this.name,
+    required this.description,
+    required this.paths,
+    required this.tags,
+    this.launcher,
+  });
+}
+
+class _RoleEditorDialog extends StatefulWidget {
+  final String projectId;
+  final Role? existing;
+  final String initialProjectRoot;
+
+  const _RoleEditorDialog({
+    required this.projectId,
+    this.existing,
+    required this.initialProjectRoot,
+  });
+
+  @override
+  State<_RoleEditorDialog> createState() => _RoleEditorDialogState();
+}
+
+class _RoleEditorDialogState extends State<_RoleEditorDialog> {
+  late final TextEditingController _slugCtrl;
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _descCtrl;
+  late final TextEditingController _pathsCtrl;
+  late final TextEditingController _tagsCtrl;
+  late final TextEditingController _modelCtrl;
+  late final TextEditingController _workdirCtrl;
+  late final TextEditingController _lastSessCtrl;
+  late String _projectRoot;
+  late String _agent;
+  late String _permissionMode;
+  late String _effort;
+
+  static const _agents = ['claude', 'codex', 'antigravity'];
+  static const _efforts = ['', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+  @override
+  void initState() {
+    super.initState();
+    final l = widget.existing?.launcher ?? const RoleLauncher();
+    _slugCtrl = TextEditingController(text: widget.existing?.slug ?? '');
+    _nameCtrl = TextEditingController(text: widget.existing?.name ?? '');
+    _descCtrl = TextEditingController(text: widget.existing?.description ?? '');
+    _pathsCtrl = TextEditingController(text: widget.existing?.scope.paths.join(', ') ?? '');
+    _tagsCtrl = TextEditingController(text: widget.existing?.scope.tags.join(', ') ?? '');
+    _modelCtrl = TextEditingController(text: l.model);
+    _workdirCtrl = TextEditingController(text: l.workdir);
+    _lastSessCtrl = TextEditingController(text: l.lastSessionId);
+    _projectRoot = widget.initialProjectRoot;
+    _agent = _agents.contains(l.agent) ? l.agent : 'claude';
+    _permissionMode = l.permissionMode.isEmpty ? 'unattended' : l.permissionMode;
+    _effort = _efforts.contains(l.effort) ? l.effort : '';
+    _pathsCtrl.addListener(_onFieldChanged);
+    _slugCtrl.addListener(_onFieldChanged);
+    _lastSessCtrl.addListener(_onFieldChanged);
+  }
+
+  void _onFieldChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _pathsCtrl.removeListener(_onFieldChanged);
+    _slugCtrl.removeListener(_onFieldChanged);
+    _lastSessCtrl.removeListener(_onFieldChanged);
+    _slugCtrl.dispose();
+    _nameCtrl.dispose();
+    _descCtrl.dispose();
+    _pathsCtrl.dispose();
+    _tagsCtrl.dispose();
+    _modelCtrl.dispose();
+    _workdirCtrl.dispose();
+    _lastSessCtrl.dispose();
+    super.dispose();
+  }
+
+  bool get _showLauncherSection {
+    if (widget.existing != null) {
+      return widget.existing!.isLaunchable;
+    }
+    final s = _slugCtrl.text.trim().toLowerCase();
+    return s != 'human' && s != 'chief';
+  }
+
+  List<String> _splitCsv(String raw) =>
+      raw.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+
+  void _removePath(String target) {
+    final next = _splitCsv(_pathsCtrl.text).where((p) => p != target).toList();
+    _pathsCtrl.text = next.join(', ');
+  }
+
+  Future<void> _openBrowser() async {
+    final result = await showDialog<({List<String> paths, String projectRoot})>(
+      context: context,
+      builder: (ctx) => _PathBrowserDialog(
+        projectId: widget.projectId,
+        initialPaths: _splitCsv(_pathsCtrl.text),
+        initialProjectRoot: _projectRoot,
+      ),
+    );
+    if (result != null && mounted) {
+      setState(() {
+        _projectRoot = result.projectRoot;
+        _pathsCtrl.text = result.paths.join(', ');
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final currentPaths = _splitCsv(_pathsCtrl.text);
+    final permOptions = <String>[
+      'unattended',
+      'safe',
+      'auto',
+      if (_agent == 'codex') 'full-danger',
+    ];
+    final effectivePerm = permOptions.contains(_permissionMode) ? _permissionMode : 'unattended';
+
+    return AlertDialog(
+      title: Text(widget.existing == null ? 'Create Role' : 'Edit Role @${widget.existing!.slug}'),
+      content: SizedBox(
+        width: 520,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: _slugCtrl,
+                enabled: widget.existing == null,
+                decoration: const InputDecoration(labelText: 'Slug (e.g. backend, frontend, qa)'),
+              ),
+              const SizedBox(height: 10),
+              TextField(controller: _nameCtrl, decoration: const InputDecoration(labelText: 'Display Name')),
+              const SizedBox(height: 10),
+              TextField(controller: _descCtrl, maxLines: 2, decoration: const InputDecoration(labelText: 'Responsibilities')),
+              const SizedBox(height: 10),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _pathsCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Owned Paths (comma separated)',
+                        hintText: 'e.g. server/, app/lib/',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+                        foregroundColor: AppTheme.cyan,
+                        side: BorderSide(color: AppTheme.cyan.withValues(alpha: 0.45)),
+                      ),
+                      onPressed: _openBrowser,
+                      icon: const Icon(Icons.folder_open_outlined, size: 17),
+                      label: const Text('Browse'),
+                    ),
+                  ),
+                ],
+              ),
+              if (currentPaths.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final p in currentPaths)
+                      InputChip(
+                        avatar: const Icon(Icons.folder_outlined, size: 14, color: AppTheme.cyan),
+                        label: Text(p, style: AppTheme.monoStyle.copyWith(fontSize: 11.5)),
+                        backgroundColor: AppTheme.bg,
+                        side: BorderSide(color: AppTheme.cyan.withValues(alpha: 0.35)),
+                        visualDensity: VisualDensity.compact,
+                        onDeleted: () => _removePath(p),
+                      ),
+                  ],
+                ),
+              ],
+              const SizedBox(height: 10),
+              TextField(controller: _tagsCtrl, decoration: const InputDecoration(labelText: 'Domain Tags (comma separated)')),
+              if (_showLauncherSection) ...[
+                const SizedBox(height: 14),
+                const Divider(),
+                const SizedBox(height: 10),
+                const Row(
+                  children: [
+                    Icon(Icons.terminal, size: 16, color: AppTheme.gold),
+                    SizedBox(width: 6),
+                    Text('Tmux Agent Launcher', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppTheme.gold)),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        initialValue: _agent,
+                        decoration: const InputDecoration(labelText: 'CLI Agent'),
+                        dropdownColor: AppTheme.surfaceElevated,
+                        items: const [
+                          DropdownMenuItem(value: 'claude', child: Text('Claude Code (claude)')),
+                          DropdownMenuItem(value: 'codex', child: Text('Codex (codex)')),
+                          DropdownMenuItem(value: 'antigravity', child: Text('Antigravity (agy)')),
+                        ],
+                        onChanged: (v) {
+                          if (v == null) return;
+                          setState(() {
+                            _agent = v;
+                            if (_agent != 'codex' && _permissionMode == 'full-danger') {
+                              _permissionMode = 'unattended';
+                            }
+                          });
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        initialValue: effectivePerm,
+                        decoration: const InputDecoration(labelText: 'Permission Mode'),
+                        dropdownColor: AppTheme.surfaceElevated,
+                        items: [
+                          const DropdownMenuItem(value: 'unattended', child: Text('Unattended (default)')),
+                          const DropdownMenuItem(value: 'safe', child: Text('Safe (confirm)')),
+                          const DropdownMenuItem(value: 'auto', child: Text('Auto')),
+                          if (_agent == 'codex')
+                            const DropdownMenuItem(value: 'full-danger', child: Text('Full Danger (Codex)')),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) setState(() => _permissionMode = v);
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _modelCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Model (optional)',
+                          hintText: 'e.g. opus, gpt-5.3-codex, gemini-3-pro',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    SizedBox(
+                      width: 150,
+                      child: DropdownButtonFormField<String>(
+                        initialValue: _effort,
+                        decoration: const InputDecoration(labelText: 'Effort'),
+                        dropdownColor: AppTheme.surfaceElevated,
+                        items: const [
+                          DropdownMenuItem(value: '', child: Text('Default')),
+                          DropdownMenuItem(value: 'low', child: Text('low')),
+                          DropdownMenuItem(value: 'medium', child: Text('medium')),
+                          DropdownMenuItem(value: 'high', child: Text('high')),
+                          DropdownMenuItem(value: 'xhigh', child: Text('xhigh')),
+                          DropdownMenuItem(value: 'max', child: Text('max')),
+                        ],
+                        onChanged: (v) {
+                          if (v != null) setState(() => _effort = v);
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _workdirCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Workdir override (optional)',
+                    hintText: 'Default: project root or first owned path',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _lastSessCtrl,
+                  style: AppTheme.monoStyle.copyWith(fontSize: 12),
+                  decoration: InputDecoration(
+                    labelText: 'Resume Session / Conversation ID (optional)',
+                    hintText: 'Auto-saved for Claude, or paste ID to resume',
+                    suffixIcon: _lastSessCtrl.text.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: 'Clear saved session ID',
+                            icon: const Icon(Icons.clear, size: 16),
+                            onPressed: () => setState(() => _lastSessCtrl.clear()),
+                          ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(
+          onPressed: () => Navigator.pop(
+            context,
+            _RoleFormData(
+              slug: _slugCtrl.text.trim(),
+              name: _nameCtrl.text.trim(),
+              description: _descCtrl.text.trim(),
+              paths: _splitCsv(_pathsCtrl.text),
+              tags: _splitCsv(_tagsCtrl.text),
+              launcher: _showLauncherSection
+                  ? RoleLauncher(
+                      agent: _agent,
+                      model: _modelCtrl.text.trim(),
+                      effort: _effort,
+                      permissionMode: effectivePerm,
+                      workdir: _workdirCtrl.text.trim(),
+                      lastSessionId: _lastSessCtrl.text.trim(),
+                    )
+                  : null,
+            ),
+          ),
+          child: const Text('Save'),
+        ),
+      ],
+    );
+  }
+}
+
+class _PathBrowserDialog extends ConsumerStatefulWidget {
+  final String projectId;
+  final List<String> initialPaths;
+  final String initialProjectRoot;
+
+  const _PathBrowserDialog({
+    required this.projectId,
+    required this.initialPaths,
+    required this.initialProjectRoot,
+  });
+
+  @override
+  ConsumerState<_PathBrowserDialog> createState() => _PathBrowserDialogState();
+}
+
+class _PathBrowserDialogState extends ConsumerState<_PathBrowserDialog> {
+  final _pathCtrl = TextEditingController();
+  final _filterCtrl = TextEditingController();
+
+  late final List<String> _selected;
+  late String _projectRoot;
+  late bool _useRelative;
+
+  FsBrowseResult? _browse;
+  bool _loading = true;
+  String? _error;
+  bool _showHidden = false;
+  bool _dirsOnly = false;
+  bool _savingRoot = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _selected = [];
+    for (final p in widget.initialPaths) {
+      if (!_selected.contains(p)) _selected.add(p);
+    }
+    _projectRoot = widget.initialProjectRoot.trim();
+    _useRelative = _projectRoot.isNotEmpty;
+    _filterCtrl.addListener(_onFilterChanged);
+    _loadDir(_projectRoot.isNotEmpty ? _projectRoot : null);
+  }
+
+  void _onFilterChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _filterCtrl.removeListener(_onFilterChanged);
+    _pathCtrl.dispose();
+    _filterCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadDir(String? targetPath) async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final res = await ref.read(apiClientProvider).browseFilesystem(
+            path: targetPath,
+            showHidden: _showHidden,
+          );
+      if (!mounted) return;
+      setState(() {
+        _browse = res;
+        _pathCtrl.text = res.currentPath;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e.toString();
+        _loading = false;
+      });
+    }
+  }
+
+  String _cleanRoot() {
+    if (_projectRoot.length > 1 && _projectRoot.endsWith('/')) {
+      return _projectRoot.substring(0, _projectRoot.length - 1);
+    }
+    return _projectRoot;
+  }
+
+  String _formatCandidate(String absPath) {
+    final root = _cleanRoot();
+    if (!_useRelative || root.isEmpty) return absPath;
+    if (absPath == root) return '.';
+    if (absPath.startsWith('$root/')) {
+      return absPath.substring(root.length + 1);
+    }
+    return absPath;
+  }
+
+  bool _isEntrySelected(FsEntry entry) {
+    final formatted = _formatCandidate(entry.path);
+    return _selected.contains(formatted) || _selected.contains(entry.path);
+  }
+
+  void _togglePath(String absPath) {
+    final formatted = _formatCandidate(absPath);
+    setState(() {
+      if (_selected.contains(formatted)) {
+        _selected.remove(formatted);
+      } else if (_selected.contains(absPath)) {
+        _selected.remove(absPath);
+      } else {
+        _selected.add(formatted);
+      }
+    });
+  }
+
+  Future<void> _setAsProjectRoot() async {
+    final current = _browse?.currentPath ?? '';
+    if (current.isEmpty) return;
+    setState(() => _savingRoot = true);
+    try {
+      final updated = await ref.read(apiClientProvider).setProjectRootPath(widget.projectId, current);
+      ref.invalidate(projectsProvider);
+      if (!mounted) return;
+      setState(() {
+        _projectRoot = updated.rootPath;
+        _useRelative = _projectRoot.isNotEmpty;
+        _savingRoot = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _savingRoot = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to set project root: $e')),
+      );
+    }
+  }
+
+  List<({String label, String path})> _breadcrumbs(String fullPath) {
+    if (fullPath.isEmpty) return const [];
+    if (fullPath == '/') return const [(label: '/', path: '/')];
+    final isPosix = fullPath.startsWith('/');
+    final parts = fullPath.split('/').where((s) => s.isNotEmpty).toList();
+    final out = <({String label, String path})>[];
+    if (isPosix) out.add((label: '/', path: '/'));
+    var acc = isPosix ? '' : '';
+    for (final part in parts) {
+      acc = acc.isEmpty ? (isPosix ? '/$part' : part) : '$acc/$part';
+      out.add((label: part, path: acc));
+    }
+    return out;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final b = _browse;
+    final query = _filterCtrl.text.trim().toLowerCase();
+    final visibleEntries = (b?.entries ?? const <FsEntry>[]).where((e) {
+      if (_dirsOnly && !e.isDir) return false;
+      if (query.isNotEmpty && !e.name.toLowerCase().contains(query)) return false;
+      return true;
+    }).toList();
+    final crumbs = _breadcrumbs(b?.currentPath ?? '');
+
+    return AlertDialog(
+      title: Row(
+        children: [
+          const Icon(Icons.folder_open_outlined, size: 22, color: AppTheme.cyan),
+          const SizedBox(width: 10),
+          const Expanded(child: Text('Browse Owned Paths')),
+          if (_projectRoot.isNotEmpty)
+            StatusBadge(
+              label: 'root set',
+              color: AppTheme.gold,
+              icon: Icons.home_work_outlined,
+            ),
+        ],
+      ),
+      content: SizedBox(
+        width: 700,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Navigation bar
+            Row(
+              children: [
+                IconButton(
+                  tooltip: 'Parent folder (..)',
+                  onPressed: (b == null || b.parentPath.isEmpty || _loading)
+                      ? null
+                      : () => _loadDir(b.parentPath),
+                  icon: const Icon(Icons.arrow_upward, size: 18),
+                ),
+                IconButton(
+                  tooltip: 'Home (~)',
+                  onPressed: (b == null || b.homePath.isEmpty || _loading)
+                      ? null
+                      : () => _loadDir(b.homePath),
+                  icon: const Icon(Icons.home_outlined, size: 18),
+                ),
+                if (_projectRoot.isNotEmpty)
+                  IconButton(
+                    tooltip: 'Project root: $_projectRoot',
+                    onPressed: _loading ? null : () => _loadDir(_projectRoot),
+                    icon: const Icon(Icons.work_outline, size: 18, color: AppTheme.gold),
+                  ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: TextField(
+                    controller: _pathCtrl,
+                    style: AppTheme.monoStyle.copyWith(fontSize: 12),
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      hintText: '/path/to/directory or ~/workspace',
+                      contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                    ),
+                    onSubmitted: (v) => _loadDir(v.trim()),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                OutlinedButton(
+                  onPressed: _loading ? null : () => _loadDir(_pathCtrl.text.trim()),
+                  child: const Text('Go'),
+                ),
+              ],
+            ),
+            if (crumbs.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              SizedBox(
+                height: 28,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: crumbs.length,
+                  separatorBuilder: (_, _) => const Icon(Icons.chevron_right, size: 14, color: Colors.white38),
+                  itemBuilder: (_, idx) {
+                    final c = crumbs[idx];
+                    final isCurrent = idx == crumbs.length - 1;
+                    return InkWell(
+                      borderRadius: BorderRadius.circular(6),
+                      onTap: isCurrent || _loading ? null : () => _loadDir(c.path),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: isCurrent ? AppTheme.cyan.withValues(alpha: 0.14) : AppTheme.bg,
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(
+                            color: isCurrent ? AppTheme.cyan.withValues(alpha: 0.45) : AppTheme.border,
+                          ),
+                        ),
+                        child: Text(
+                          c.label,
+                          style: AppTheme.monoStyle.copyWith(
+                            fontSize: 11,
+                            color: isCurrent ? AppTheme.cyan : Colors.white70,
+                            fontWeight: isCurrent ? FontWeight.w700 : FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+            const SizedBox(height: 8),
+            // Toolbar: filter + toggles + current folder actions
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                SizedBox(
+                  width: 190,
+                  child: TextField(
+                    controller: _filterCtrl,
+                    style: const TextStyle(fontSize: 12),
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      prefixIcon: Icon(Icons.search, size: 16),
+                      hintText: 'Filter in folder...',
+                      contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                    ),
+                  ),
+                ),
+                FilterChip(
+                  label: const Text('Folders only', style: TextStyle(fontSize: 11.5)),
+                  selected: _dirsOnly,
+                  visualDensity: VisualDensity.compact,
+                  onSelected: (v) => setState(() => _dirsOnly = v),
+                ),
+                FilterChip(
+                  label: const Text('Hidden', style: TextStyle(fontSize: 11.5)),
+                  selected: _showHidden,
+                  visualDensity: VisualDensity.compact,
+                  onSelected: (v) {
+                    setState(() => _showHidden = v);
+                    _loadDir(b?.currentPath);
+                  },
+                ),
+                if (_projectRoot.isNotEmpty)
+                  FilterChip(
+                    label: const Text('Relative to root', style: TextStyle(fontSize: 11.5)),
+                    selected: _useRelative,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (v) => setState(() => _useRelative = v),
+                  ),
+                if (b != null)
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      foregroundColor: AppTheme.emerald,
+                      side: BorderSide(color: AppTheme.emerald.withValues(alpha: 0.45)),
+                    ),
+                    onPressed: () {
+                      final formatted = _formatCandidate(b.currentPath);
+                      if (!_selected.contains(formatted)) {
+                        setState(() => _selected.add(formatted));
+                      }
+                    },
+                    icon: const Icon(Icons.add, size: 14),
+                    label: const Text('Current folder', style: TextStyle(fontSize: 11.5)),
+                  ),
+                if (b != null && b.currentPath != _projectRoot)
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      foregroundColor: AppTheme.gold,
+                      side: BorderSide(color: AppTheme.gold.withValues(alpha: 0.45)),
+                    ),
+                    onPressed: _savingRoot ? null : _setAsProjectRoot,
+                    icon: const Icon(Icons.push_pin_outlined, size: 14),
+                    label: Text(_savingRoot ? 'Saving...' : 'Set Root', style: const TextStyle(fontSize: 11.5)),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            // Directory entries list
+            Container(
+              height: 290,
+              decoration: BoxDecoration(
+                color: AppTheme.bg,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AppTheme.border),
+              ),
+              child: _loading
+                  ? const Center(child: CircularProgressIndicator())
+                  : _error != null
+                      ? Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const Icon(Icons.error_outline, color: AppTheme.rose, size: 28),
+                              const SizedBox(height: 8),
+                              Text(_error!, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12.5, color: Colors.white70)),
+                              const SizedBox(height: 12),
+                              OutlinedButton.icon(
+                                onPressed: () => _loadDir(b?.homePath),
+                                icon: const Icon(Icons.home_outlined, size: 16),
+                                label: const Text('Go Home'),
+                              ),
+                            ],
+                          ),
+                        )
+                      : visibleEntries.isEmpty
+                          ? const Center(
+                              child: Text('No matching entries', style: TextStyle(fontSize: 12.5, color: Colors.white54)),
+                            )
+                          : ListView.separated(
+                              itemCount: visibleEntries.length,
+                              separatorBuilder: (_, _) => const Divider(height: 1),
+                              itemBuilder: (context, idx) {
+                                final entry = visibleEntries[idx];
+                                final checked = _isEntrySelected(entry);
+                                return InkWell(
+                                  onTap: entry.isDir ? () => _loadDir(entry.path) : () => _togglePath(entry.path),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                    child: Row(
+                                      children: [
+                                        Checkbox(
+                                          value: checked,
+                                          visualDensity: VisualDensity.compact,
+                                          onChanged: (_) => _togglePath(entry.path),
+                                        ),
+                                        Icon(
+                                          entry.isDir ? Icons.folder_rounded : Icons.insert_drive_file_outlined,
+                                          size: 17,
+                                          color: entry.isDir ? AppTheme.gold : Colors.white54,
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            entry.isDir ? '${entry.name}/' : entry.name,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: AppTheme.monoStyle.copyWith(
+                                              fontSize: 12.5,
+                                              color: entry.isDir ? Colors.white : Colors.white70,
+                                              fontWeight: entry.isDir ? FontWeight.w600 : FontWeight.w400,
+                                            ),
+                                          ),
+                                        ),
+                                        if (entry.isDir)
+                                          const Icon(Icons.chevron_right, size: 16, color: Colors.white38),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+            ),
+            if (b != null && b.truncated)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  'Showing first ${b.entries.length} of ${b.total} entries. Use the filter box to narrow results.',
+                  style: const TextStyle(fontSize: 11, color: AppTheme.amber),
+                ),
+              ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Text(
+                  'Selected (${_selected.length})',
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.white70),
+                ),
+                const Spacer(),
+                if (_selected.isNotEmpty)
+                  TextButton(
+                    onPressed: () => setState(() => _selected.clear()),
+                    child: const Text('Clear all', style: TextStyle(fontSize: 11.5)),
+                  ),
+              ],
+            ),
+            if (_selected.isNotEmpty)
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 82),
+                child: SingleChildScrollView(
+                  child: Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final p in _selected)
+                        InputChip(
+                          label: Text(p, style: AppTheme.monoStyle.copyWith(fontSize: 11)),
+                          backgroundColor: AppTheme.surface,
+                          side: BorderSide(color: AppTheme.cyan.withValues(alpha: 0.4)),
+                          visualDensity: VisualDensity.compact,
+                          onDeleted: () => setState(() => _selected.remove(p)),
+                        ),
+                    ],
+                  ),
+                ),
+              )
+            else
+              const Text(
+                'Check folders or files above, or click "+ Current folder".',
+                style: TextStyle(fontSize: 11.5, color: Colors.white38),
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton.icon(
+          onPressed: () => Navigator.pop(context, (paths: List<String>.from(_selected), projectRoot: _projectRoot)),
+          icon: const Icon(Icons.check, size: 16),
+          label: Text('Apply (${_selected.length})'),
+        ),
+      ],
     );
   }
 }

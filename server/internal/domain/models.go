@@ -120,6 +120,7 @@ type Project struct {
 	Name        string    `json:"name"`
 	Description string    `json:"description"`
 	Autopilot   bool      `json:"autopilot"`
+	RootPath    string    `json:"root_path,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }
@@ -130,6 +131,15 @@ type RoleScope struct {
 	Tags    []string `json:"tags,omitempty"`
 }
 
+type RoleLauncher struct {
+	Agent          string `json:"agent,omitempty"`           // "claude" (default) | "codex" | "antigravity"
+	Model          string `json:"model,omitempty"`           // optional model name/alias
+	Effort         string `json:"effort,omitempty"`          // optional effort level (low|medium|high|xhigh|max)
+	PermissionMode string `json:"permission_mode,omitempty"` // "unattended" (default) | "safe" | "auto" | "full-danger"
+	Workdir        string `json:"workdir,omitempty"`         // optional workdir override
+	LastSessionID  string `json:"last_session_id,omitempty"` // saved CLI session/conversation ID for exact resume
+}
+
 type Role struct {
 	ID          string         `json:"id"`
 	ProjectID   string         `json:"project_id"`
@@ -137,6 +147,7 @@ type Role struct {
 	Name        string         `json:"name"`
 	Description string         `json:"description"`
 	Scope       RoleScope      `json:"scope"`
+	Launcher    RoleLauncher   `json:"launcher"`
 	IsHuman     bool           `json:"is_human"`
 	Sessions    []AgentSession `json:"sessions,omitempty"`
 	CreatedAt   time.Time      `json:"created_at"`
