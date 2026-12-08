@@ -68,7 +68,7 @@ func (s *Service) CreateBlackboardPost(ctx context.Context, in CreateBlackboardP
 		previewSource = post.Title + " — " + post.Content
 	}
 	s.recordActivity(ctx, proj.ID, actor, "blackboard.posted", "blackboard_post", post.ID, false,
-		fmt.Sprintf("Blackboard post by @%s: %s", post.AuthorSlug, previewText(previewSource, 120)),
+		fmt.Sprintf("Blackboard post by @%s: %s", post.AuthorSlug, PreviewText(previewSource, 120)),
 		map[string]any{"pinned": post.Pinned, "title": post.Title})
 	_ = s.createMentionsFromText(ctx, proj.ID, actor, "blackboard", post.ID, post.Title+"\n"+post.Content)
 	return post, nil
@@ -416,7 +416,7 @@ func (s *Service) WaitForInboxEvents(ctx context.Context, in WaitInboxInput) (Wa
 
 	timeoutSec := in.TimeoutSeconds
 	if timeoutSec <= 0 {
-		timeoutSec = 55
+		timeoutSec = 120
 	}
 	if timeoutSec > 120 {
 		timeoutSec = 120

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -94,13 +95,13 @@ func TestStreamableHTTPMultiAgentFlow(t *testing.T) {
 	claude := connect("claude-code", baseURL+"?project=alpha&role=backend&client=claude-code&label=claude-2")
 	agy := connect("antigravity", baseURL+"?project=alpha&role=architect&client=antigravity&label=agy-arch")
 
-	// Verify all 23 tools are registered
+	// Verify all 25 tools are registered
 	toolsRes, err := codex.ListTools(ctx, nil)
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
 	}
-	if len(toolsRes.Tools) != 23 {
-		t.Fatalf("expected 23 MCP tools, got %d", len(toolsRes.Tools))
+	if len(toolsRes.Tools) != 25 {
+		t.Fatalf("expected 25 MCP tools, got %d", len(toolsRes.Tools))
 	}
 
 	// Codex creates a DAG node & knowledge node (auto-attaches on first tool call)
@@ -257,5 +258,104 @@ func TestMCPInboxWaitWakeup(t *testing.T) {
 	unread := waitOut["unread_mentions"].([]any)
 	if len(unread) != 1 {
 		t.Fatalf("expected 1 unread mention on wakeup, got %+v", unread)
+	}
+}
+
+func TestMCPTokenOptimizedQueries(t *testing.T) {
+	ctx := context.Background()
+	db, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	svc := service.New(db, events.NewHub())
+	mcpSrv := mcpserver.New(svc)
+	httpClient := &http.Client{Transport: handlerRoundTripper{handler: mcpSrv}}
+
+	connect := func(url, name string) *mcp.ClientSession {
+		client := mcp.NewClient(&mcp.Implementation{Name: name, Version: "1.0.0"}, nil)
+		cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+			Endpoint:             url,
+			HTTPClient:           httpClient,
+			DisableStandaloneSSE: true,
+		}, nil)
+		if err != nil {
+			t.Fatalf("connect %s: %v", name, err)
+		}
+		t.Cleanup(func() { _ = cs.Close() })
+		return cs
+	}
+
+	be := connect("http://localhost:8787/mcp?project=tok-proj&role=backend", "codex")
+	arch := connect("http://localhost:8787/mcp?project=tok-proj&role=architect", "claude-code")
+
+	longDesc := strings.Repeat("detailed requirement specification ", 10)
+	longContent := strings.Repeat("architecture knowledge body ", 15)
+
+	_ = callToolJSON(t, be, "dag_node_upsert", map[string]any{
+		"kind": "task", "title": "Finished Task", "status": "done",
+	})
+	activeOut := callToolJSON(t, be, "dag_node_upsert", map[string]any{
+		"kind": "task", "title": "Active Long Task", "description": longDesc,
+	})
+	activeID := activeOut["node"].(map[string]any)["id"].(string)
+	_ = callToolJSON(t, be, "work_log_add", map[string]any{
+		"dag_node_id": activeID, "kind": "progress", "content": "Initial draft complete",
+	})
+
+	// dag_query hides done by default and returns compact preview
+	dq := callToolJSON(t, be, "dag_query", map[string]any{})
+	dNodes := dq["nodes"].([]any)
+	if len(dNodes) != 1 {
+		t.Fatalf("expected 1 active node (done excluded), got %d", len(dNodes))
+	}
+	firstNode := dNodes[0].(map[string]any)
+	if firstNode["truncated"] != true || firstNode["description_preview"] == nil || firstNode["description"] != nil {
+		t.Fatalf("expected compact preview on dag_query, got %+v", firstNode)
+	}
+
+	// dag_node_get fetches full description + work logs
+	dGet := callToolJSON(t, be, "dag_node_get", map[string]any{"node_id": activeID})
+	fullNode := dGet["node"].(map[string]any)
+	if fullNode["description"] == nil || len(dGet["work_logs"].([]any)) != 1 {
+		t.Fatalf("expected full description & 1 work_log in dag_node_get, got %+v", dGet)
+	}
+
+	// Knowledge: superseded excluded + preview in search + full in knowledge_get
+	kOld := callToolJSON(t, arch, "knowledge_upsert", map[string]any{
+		"scope": "project", "kind": "spec", "title": "Auth v1", "content": longContent,
+	})
+	kOldID := kOld["knowledge_node"].(map[string]any)["id"].(string)
+	kNew := callToolJSON(t, arch, "knowledge_upsert", map[string]any{
+		"node_id": kOldID, "mode": "supersede", "scope": "project", "kind": "spec",
+		"title": "Auth v2", "content": longContent,
+	})
+	kNewID := kNew["knowledge_node"].(map[string]any)["id"].(string)
+
+	ks := callToolJSON(t, be, "knowledge_search", map[string]any{"query": "architecture"})
+	kNodes := ks["nodes"].([]any)
+	if len(kNodes) != 1 || kNodes[0].(map[string]any)["id"] != kNewID {
+		t.Fatalf("expected only active Auth v2 in search, got %+v", kNodes)
+	}
+	if kNodes[0].(map[string]any)["truncated"] != true || kNodes[0].(map[string]any)["content"] != nil {
+		t.Fatalf("expected compact preview in knowledge_search, got %+v", kNodes[0])
+	}
+
+	kGet := callToolJSON(t, be, "knowledge_get", map[string]any{"node_id": kNewID})
+	if kGet["knowledge_node"].(map[string]any)["content"] == nil {
+		t.Fatalf("expected full content in knowledge_get, got %+v", kGet)
+	}
+
+	// Compact _inbox preview check
+	_ = callToolJSON(t, arch, "mention_send", map[string]any{
+		"target_role": "backend",
+		"message":     strings.Repeat("Please review long specification text ", 6),
+	})
+	ov := callToolJSON(t, be, "workspace_overview", map[string]any{})
+	inbox := ov["_inbox"].(map[string]any)
+	latest := inbox["latest"].([]any)[0].(map[string]any)
+	if latest["preview"] == nil || latest["message"] != nil {
+		t.Fatalf("expected compact preview in _inbox piggyback, got %+v", latest)
 	}
 }

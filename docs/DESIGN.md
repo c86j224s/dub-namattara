@@ -68,9 +68,11 @@ DB 오픈 시 `PRAGMA journal_mode=WAL;`, `PRAGMA foreign_keys=ON;`, `PRAGMA bus
 
 ---
 
-## 3. MCP 툴 명세 (23개, Streamable HTTP `/mcp`)
+## 3. MCP 툴 명세 (25개, Streamable HTTP `/mcp`)
 
 클라이언트는 `/mcp?project=<slug>&role=<slug>&client=<type>&label=<name>` (또는 `X-Project`, `X-Role`, `X-Client-Type`, `X-Client-Label` 헤더)로 접속 시 첫 툴 호출에서 자동 바인딩되며, `/mcp` 단독 접속 후 `role_attach`로 동적 바인딩·전환도 가능합니다.
+
+> **토큰 최적화 설계**: 목록·검색·오버뷰 툴(`workspace_overview`, `dag_query`, `knowledge_search`, `knowledge_subgraph`, `blackboard_list`)과 `_inbox` 피기백은 기본적으로 **경량 프리뷰(스니펫 + 기본 상한 + 결과 내 엣지 한정 + 완료/대체 항목 제외)**를 반환하고, 상세 본문이나 작업 로그가 필요할 때 `dag_node_get` / `knowledge_get`을 호출하는 2단계 조회 구조를 사용합니다.
 
 ### 세션 & 역할 (5)
 | 툴 이름 | 주요 기능 |
@@ -81,24 +83,26 @@ DB 오픈 시 `PRAGMA journal_mode=WAL;`, `PRAGMA foreign_keys=ON;`, `PRAGMA bus
 | `role_attach` | 현재 MCP 세션을 특정 프로젝트·Role에 바인딩(기존 프로젝트가 없으면 자동 생성 옵션 가능) |
 | `role_detach` | 현재 MCP 세션의 Role 바인딩 해제 |
 
-### Execution DAG & 작업 로그 (6)
+### Execution DAG & 작업 로그 (7)
 | 툴 이름 | 주요 기능 |
 |---|---|
 | `dag_node_upsert` | `goal` 또는 `task` 생성/수정 (`expected_revision` 낙관적 락, 타 영역 수정 시 소프트 오너십 알림) |
 | `dag_edge_add` | `depends_on` / `parent_of` 엣지 추가 (사이클 검출 + `ready` 상태 재계산) |
 | `dag_edge_remove` | 엣지 제거 및 `ready` 상태 재계산 |
-| `dag_query` | 상태·종류·담당 Role별 DAG 노드 및 엣지 목록 조회 |
+| `dag_query` | 상태·종류·담당 Role별 DAG 조회 (기본 `done/cancelled` 제외, `limit=30`, 프리뷰 & 범위 한정 엣지) |
+| `dag_node_get` | 단일 DAG 노드의 전문, 최근 WorkLog, 연결 엣지 및 지식 링크 단건 조회 |
 | `dag_task_claim` | 작업 상태 전이(`in_progress`, `blocked`, `done`, `ready` 등) 및 현재 세션 점유 설정/해제 |
 | `work_log_add` | 태스크에 작업 내용/산출물/핸드오프 로그 추가 (`@role` 멘션 자동 파싱) |
 
-### 지식 & 기억 그래프 (6)
+### 지식 & 기억 그래프 (7)
 | 툴 이름 | 주요 기능 |
 |---|---|
 | `knowledge_upsert` | 지식/기억 생성·수정(`update`)·대체(`supersede`), `promote_to_project`로 역할 기억을 프로젝트 지식으로 승격 |
 | `knowledge_mark_status` | `stale` 마킹 또는 `verify`(검증 완료 및 `active` 복귀) |
 | `knowledge_edge_upsert` | 지식↔지식 관계(`knowledge_edges`) 또는 DAG↔지식 교차 링크(`dag_knowledge_links`) 생성 |
-| `knowledge_search` | FTS5 키워드 검색 + `scope`, `owner_role`, `kind`, `status`, `tag` 필터 |
-| `knowledge_subgraph` | 지정 노드 기준 `depth`(1~3) N-hop 서브그래프 및 연결된 DAG 링크 조회 |
+| `knowledge_search` | FTS5 BM25 관련도 검색 (기본 `superseded` 제외, `limit=15`, 프리뷰 & 결과 내 엣지) |
+| `knowledge_get` | 단일 지식 노드의 전문, 1-hop 이웃 요약, 연결된 엣지 및 DAG 링크 단건 조회 |
+| `knowledge_subgraph` | 지정 노드 기준 `depth`(1~3) N-hop 서브그래프(`max_nodes` 기본 25) 및 DAG 링크 조회 |
 | `knowledge_history` | `supersedes_id` 체인을 따라 과거·후속 버전 이력 조회 |
 
 ### 공통 칠판 & 멘션 (6)

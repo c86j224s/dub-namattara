@@ -255,7 +255,7 @@ func TestKnowledgeGraphRevisionSupersedeFTSAndSoftOwnership(t *testing.T) {
 	if _, err := svc.LinkDAGKnowledge(ctx, proj.ID, dagNode.ID, sup.ID, "decided_by", "", sessArch.ID); err != nil {
 		t.Fatalf("LinkDAGKnowledge: %v", err)
 	}
-	subNodes, subEdges, subLinks, err := svc.GetKnowledgeSubgraph(ctx, proj.ID, sup.ID, 1)
+	subNodes, subEdges, subLinks, err := svc.GetKnowledgeSubgraph(ctx, proj.ID, sup.ID, 1, 25)
 	if err != nil || len(subNodes) != 2 || len(subEdges) != 1 || len(subLinks) != 1 {
 		t.Fatalf("unexpected subgraph: nodes=%d edges=%d links=%d err=%v", len(subNodes), len(subEdges), len(subLinks), err)
 	}
@@ -350,5 +350,67 @@ func TestWaitForInboxEvents(t *testing.T) {
 	chk, err := svc.GetRoleInboxCheck(ctx, proj.ID, "backend")
 	if err != nil || chk.UnreadCount != 1 || !chk.HasUnread {
 		t.Fatalf("expected unread_count=1, got %+v err=%v", chk, err)
+	}
+}
+
+func TestTokenOptimizedQueriesAndSubgraphCap(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := newTestService(t)
+
+	proj, _, _ := svc.CreateProject(ctx, service.CreateProjectInput{Slug: "opt-proj", Name: "Opt Project"})
+	_, _, sess, _ := svc.AttachSession(ctx, service.AttachSessionInput{
+		Project: proj.ID, Role: "backend", ClientType: "codex", AutoCreate: true,
+	})
+
+	// Create 3 tasks: 1 done, 2 active, with an edge between done and active
+	tDone, _ := svc.UpsertDAGNode(ctx, service.UpsertDAGNodeInput{
+		ProjectID: proj.ID, Kind: domain.DAGKindTask, Title: "Done Task", Status: domain.DAGStatusDone, ActorSessionID: sess.ID,
+	})
+	t1, _ := svc.UpsertDAGNode(ctx, service.UpsertDAGNodeInput{
+		ProjectID: proj.ID, Kind: domain.DAGKindTask, Title: "Active Task 1", Description: "Full description here", ActorSessionID: sess.ID,
+	})
+	t2, _ := svc.UpsertDAGNode(ctx, service.UpsertDAGNodeInput{
+		ProjectID: proj.ID, Kind: domain.DAGKindTask, Title: "Active Task 2", ActorSessionID: sess.ID,
+	})
+	_, _ = svc.AddDAGEdge(ctx, proj.ID, t1.ID, tDone.ID, domain.DAGRelDependsOn, "", sess.ID)
+	_, _ = svc.AddDAGEdge(ctx, proj.ID, t2.ID, t1.ID, domain.DAGRelDependsOn, "", sess.ID)
+
+	// QueryDAG excludes done by default and scopes edges strictly to returned nodes
+	qRes, err := svc.QueryDAG(ctx, service.QueryDAGInput{ProjectID: proj.ID, Limit: 10})
+	if err != nil || len(qRes.Nodes) != 2 || len(qRes.Edges) != 1 || qRes.TotalMatching != 2 {
+		t.Fatalf("unexpected QueryDAG result: %+v err=%v", qRes, err)
+	}
+
+	// QueryDAG with limit=1 sets Truncated=true
+	qLim, err := svc.QueryDAG(ctx, service.QueryDAGInput{ProjectID: proj.ID, Limit: 1})
+	if err != nil || len(qLim.Nodes) != 1 || !qLim.Truncated || qLim.TotalMatching != 2 {
+		t.Fatalf("unexpected limited QueryDAG: %+v err=%v", qLim, err)
+	}
+
+	// Knowledge: superseded exclusion + matched-only edges + subgraph maxNodes cap
+	kOld, _ := svc.UpsertKnowledgeNode(ctx, service.UpsertKnowledgeInput{
+		ProjectID: proj.ID, Scope: domain.ScopeProject, Kind: domain.KnowledgeSpec,
+		Title: "Old Spec", Content: "token cache v1", ActorSessionID: sess.ID,
+	})
+	kNew, _ := svc.UpsertKnowledgeNode(ctx, service.UpsertKnowledgeInput{
+		ProjectID: proj.ID, NodeID: kOld.ID, Mode: "supersede", Scope: domain.ScopeProject, Kind: domain.KnowledgeSpec,
+		Title: "New Spec", Content: "token cache v2", ActorSessionID: sess.ID,
+	})
+	kOther, _ := svc.UpsertKnowledgeNode(ctx, service.UpsertKnowledgeInput{
+		ProjectID: proj.ID, Scope: domain.ScopeProject, Kind: domain.KnowledgeFact,
+		Title: "Unrelated Fact", Content: "something else", ActorSessionID: sess.ID,
+	})
+	_, _ = svc.UpsertKnowledgeEdge(ctx, proj.ID, kNew.ID, kOther.ID, "relates_to", "", "", sess.ID)
+
+	sNodes, sEdges, err := svc.SearchKnowledge(ctx, service.SearchKnowledgeInput{
+		ProjectID: proj.ID, Query: "cache", ExcludeSuperseded: true, EdgesForMatchedOnly: true, Limit: 10,
+	})
+	if err != nil || len(sNodes) != 1 || sNodes[0].ID != kNew.ID || len(sEdges) != 0 {
+		t.Fatalf("expected only kNew and 0 matched edges, got nodes=%d edges=%d err=%v", len(sNodes), len(sEdges), err)
+	}
+
+	subNodes, _, _, err := svc.GetKnowledgeSubgraph(ctx, proj.ID, kNew.ID, 2, 2)
+	if err != nil || len(subNodes) != 2 {
+		t.Fatalf("expected subgraph capped at maxNodes=2, got %d err=%v", len(subNodes), err)
 	}
 }

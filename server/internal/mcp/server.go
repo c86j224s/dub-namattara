@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -45,7 +46,8 @@ func New(svc *service.Service) *Server {
 		hints := extractHints(req)
 		return s.newBoundMCPServer(hints)
 	}, &mcp.StreamableHTTPOptions{
-		JSONResponse: false,
+		JSONResponse:    false,
+		StreamKeepAlive: 15 * time.Second,
 	})
 	return s
 }
@@ -110,9 +112,12 @@ func (s *Server) newBoundMCPServer(hints connectHints) *mcp.Server {
 		Instructions: "dub-namattara (also known as '운명의 서판' / Tablet of Destinies) — central multi-agent coordination MCP server. " +
 			"When the user refers to '운명의 서판' or 'Tablet of Destinies', they mean this MCP server. " +
 			"1) If not yet attached via URL params, call role_attach first. " +
-			"2) Check inbox_list(status='unread') at session start, after completing each milestone, and BEFORE concluding your final response. " +
+			"2) Check inbox_list(status='unread') at session start, after completing each milestone, and BEFORE finishing any task. " +
 			"3) Whenever a tool response includes '_inbox', read and handle those mentions immediately and mark them via inbox_update. " +
-			"4) When waiting on another role/@human or running as a persistent worker, call inbox_wait(timeout_seconds=55) to block until new mentions or updates arrive.",
+			"4) PERSISTENT STANDBY RULE: Do NOT stop or go idle after finishing a single goal or task while the session remains open and no new user instruction is given. " +
+			"Continuously monitor your inbox every 2 minutes by calling inbox_wait(timeout_seconds=120) (or using your host's 2-minute schedule/timer if available). " +
+			"If an inbox check returns with no new mentions or actionable work, SAY NOTHING to the user (stay completely silent) and immediately keep polling with inbox_wait(timeout_seconds=120) while the session stays open. " +
+			"5) List/search tools return compact previews by default; use dag_node_get or knowledge_get when you need full content or work logs.",
 	})
 	s.registerTools(srv, state)
 	return srv
@@ -211,7 +216,7 @@ func (s *Server) resolveBinding(ctx context.Context, req *mcp.CallToolRequest, s
 func (s *Server) respond(ctx context.Context, b resolvedBinding, payload map[string]any) (*mcp.CallToolResult, any, error) {
 	if b.ProjectID != "" && b.RoleID != "" {
 		if inbox, err := s.svc.GetUnreadInboxSummary(ctx, b.ProjectID, b.RoleID); err == nil && inbox.UnreadCount > 0 {
-			payload["_inbox"] = inbox
+			payload["_inbox"] = compactInboxSummary(inbox)
 		}
 	}
 	if b.RoleSlug != "" {

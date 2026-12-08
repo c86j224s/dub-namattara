@@ -524,7 +524,7 @@ func (s *Service) AddWorkLog(ctx context.Context, in AddWorkLogInput) (domain.Wo
 	}
 	crossDomain := node.OwnerRoleID != "" && actor.RoleID != "" && node.OwnerRoleID != actor.RoleID
 	s.recordActivity(ctx, proj.ID, actor, "work_log.added", "work_log", wl.ID, crossDomain,
-		fmt.Sprintf("WorkLog (%s) on %q: %s", wl.Kind, node.Title, previewText(wl.Content, 120)),
+		fmt.Sprintf("WorkLog (%s) on %q: %s", wl.Kind, node.Title, PreviewText(wl.Content, 120)),
 		map[string]any{"dag_node_id": node.ID})
 	_ = s.createMentionsFromText(ctx, proj.ID, actor, "work_log", wl.ID, wl.Content)
 	return wl, nil
@@ -559,4 +559,130 @@ func (s *Service) ListWorkLogs(ctx context.Context, projectID, dagNodeID string)
 		out = append(out, wl)
 	}
 	return out, rows.Err()
+}
+
+type QueryDAGInput struct {
+	ProjectID   string
+	Status      string
+	Kind        string
+	OwnerRole   string
+	IncludeDone bool
+	Limit       int
+}
+
+type QueryDAGResult struct {
+	Nodes         []domain.DAGNode `json:"nodes"`
+	Edges         []domain.DAGEdge `json:"edges"`
+	TotalMatching int              `json:"total_matching"`
+	Truncated     bool             `json:"truncated"`
+}
+
+func (s *Service) QueryDAG(ctx context.Context, in QueryDAGInput) (QueryDAGResult, error) {
+	nodes, allEdges, err := s.ListDAG(ctx, in.ProjectID, in.Status, in.Kind, in.OwnerRole)
+	if err != nil {
+		return QueryDAGResult{}, err
+	}
+
+	filtered := make([]domain.DAGNode, 0, len(nodes))
+	for _, n := range nodes {
+		if in.Status == "" && !in.IncludeDone && (n.Status == domain.DAGStatusDone || n.Status == domain.DAGStatusCancelled) {
+			continue
+		}
+		filtered = append(filtered, n)
+	}
+
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 30
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	totalMatching := len(filtered)
+	truncated := false
+	if len(filtered) > limit {
+		filtered = filtered[:limit]
+		truncated = true
+	}
+
+	nodeSet := make(map[string]struct{}, len(filtered))
+	for _, n := range filtered {
+		nodeSet[n.ID] = struct{}{}
+	}
+	scopedEdges := make([]domain.DAGEdge, 0)
+	for _, e := range allEdges {
+		if _, ok1 := nodeSet[e.FromNodeID]; ok1 {
+			if _, ok2 := nodeSet[e.ToNodeID]; ok2 {
+				scopedEdges = append(scopedEdges, e)
+			}
+		}
+	}
+
+	return QueryDAGResult{
+		Nodes:         filtered,
+		Edges:         scopedEdges,
+		TotalMatching: totalMatching,
+		Truncated:     truncated,
+	}, nil
+}
+
+type DAGNodeDetail struct {
+	Node           domain.DAGNode            `json:"node"`
+	WorkLogs       []domain.WorkLog          `json:"work_logs"`
+	Edges          []domain.DAGEdge          `json:"edges"`
+	KnowledgeLinks []domain.DAGKnowledgeLink `json:"knowledge_links"`
+}
+
+func (s *Service) GetDAGNodeDetail(ctx context.Context, projectID, nodeID string, logLimit int) (DAGNodeDetail, error) {
+	proj, err := s.ResolveProject(ctx, projectID)
+	if err != nil {
+		return DAGNodeDetail{}, err
+	}
+	node, err := s.GetDAGNode(ctx, proj.ID, nodeID)
+	if err != nil {
+		return DAGNodeDetail{}, err
+	}
+	logs, err := s.ListWorkLogs(ctx, proj.ID, node.ID)
+	if err != nil {
+		return DAGNodeDetail{}, err
+	}
+	if logLimit <= 0 {
+		logLimit = 10
+	}
+	if logLimit > 50 {
+		logLimit = 50
+	}
+	if len(logs) > logLimit {
+		logs = logs[:logLimit]
+	}
+
+	_, allEdges, err := s.ListDAG(ctx, proj.ID, "", "", "")
+	if err != nil {
+		return DAGNodeDetail{}, err
+	}
+	incident := make([]domain.DAGEdge, 0)
+	for _, e := range allEdges {
+		if e.FromNodeID == node.ID || e.ToNodeID == node.ID {
+			incident = append(incident, e)
+		}
+	}
+
+	allLinks, err := s.ListDAGKnowledgeLinks(ctx, proj.ID)
+	if err != nil {
+		return DAGNodeDetail{}, err
+	}
+	nodeLinks := make([]domain.DAGKnowledgeLink, 0)
+	for _, l := range allLinks {
+		if l.DAGNodeID == node.ID {
+			nodeLinks = append(nodeLinks, l)
+		}
+	}
+
+	return DAGNodeDetail{
+		Node:           node,
+		WorkLogs:       logs,
+		Edges:          incident,
+		KnowledgeLinks: nodeLinks,
+	}, nil
 }

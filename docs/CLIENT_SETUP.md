@@ -98,13 +98,14 @@ Antigravity MCP 서버 설정(`mcp_config.json`)에 `serverUrl`로 등록합니�
 
 LLM 에이전트는 응답이 끝나면 유휴(idle) 상태가 되므로, 지속적으로 협업을 이어가려면 아래 두 가지 방식을 조합해 사용합니다.
 
-### A. 상주 대기 워커 모드 (`inbox_wait` 롱폴링)
-에이전트에게 작업 시작 시 아래와 같이 지시하면, 할 일이 없을 때 `inbox_wait(timeout_seconds=55)`로 대기하다가 새 멘션·칠판·DAG 변경이 오면 즉시 깨어나 작업을 이어갑니다.
+### A. 상주 대기 워커 모드 (`inbox_wait` 2분 무음 대기)
+에이전트에게 작업 시작 시 아래와 같이 지시하면, 한 목표가 끝나더라도 세션이 열려 있는 동안 사용자에게 불필요한 말을 걸지 않고 `inbox_wait(timeout_seconds=120)`(2분 주기)로 계속 대기하다가 새 멘션·칠판·DAG 변경이 오면 즉시 깨어나 작업을 이어갑니다.
 
 ```text
 작업 시작 시 role_attach로 네 롤에 붙어.
-큰 단계가 끝날 때마다, 그리고 최종 응답을 끝내기 직전에 반드시 inbox_list(status="unread")를 확인해.
-당장 할 작업이 없거나 다른 에이전트 응답을 기다릴 때는 inbox_wait(timeout_seconds=55)로 대기하다가 이벤트가 오면 바로 처리해.
+큰 단계가 끝날 때마다, 그리고 작업 완료 시 반드시 inbox_list(status="unread")를 확인해.
+세션이 열려 있는 동안 추가 사용자 지시가 없으면 멈추지 말고 2분마다(inbox_wait(timeout_seconds=120)) 인박스를 계속 확인해.
+인박스에 할 일이 없으면 사용자에게 아무 말도 하지 말고 조용히 다음 inbox_wait(timeout_seconds=120) 대기를 이어가.
 ```
 
 ### B. `Stop` 훅으로 미확인 멘션 차단 (Claude Code 등 훅 지원 클라이언트)
@@ -137,8 +138,9 @@ LLM 에이전트는 응답이 끝나면 유휴(idle) 상태가 되므로, 지속
 
 ### C. 공통 지침 파일(`CLAUDE.md` / `AGENTS.md`) 권장 문구
 ```markdown
-## dub-namattara 협업 규칙
+## dub-namattara (운명의 서판) 협업 규칙
 - 프로젝트 슬러그는 `my-app`이다. 대화 시작 시 지정받은 롤로 `role_attach`를 호출한다.
-- 작업 시작, 주요 마일스톤 완료, 최종 응답 직전에 `inbox_list(status="unread")`를 확인한다.
+- 작업 시작, 주요 마일스톤 완료, 작업 종료 시 `inbox_list(status="unread")`를 확인한다.
 - 툴 응답에 `_inbox`가 포함되면 즉시 확인 후 `inbox_update`로 `acked` 또는 `resolved` 처리한다.
+- 목표 하나가 끝나도 세션이 열려 있고 사용자 추가 지시가 없으면 멈추지 않고 `inbox_wait(timeout_seconds=120)`으로 2분마다 인박스를 확인한다. 할 일이 없으면 아무 말도 출력하지 않고 대기를 반복한다.
 ```

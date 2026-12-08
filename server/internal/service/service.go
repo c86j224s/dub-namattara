@@ -248,7 +248,7 @@ func (s *Service) createMentionBySlug(ctx context.Context, projectID string, act
 	return s.insertMention(ctx, projectID, actor, targetID, slug, sourceType, sourceID, message)
 }
 
-func previewText(s string, maxRunes int) string {
+func PreviewText(s string, maxRunes int) string {
 	collapsed := strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
 	if maxRunes <= 0 {
 		return collapsed
@@ -272,7 +272,7 @@ func (s *Service) insertMention(ctx context.Context, projectID string, actor Act
 		return err
 	}
 	s.recordActivity(ctx, projectID, actor, "mention.created", "mention", id, false,
-		fmt.Sprintf("@%s mentioned (%s): %s", targetRoleSlug, sourceType, previewText(message, 140)),
+		fmt.Sprintf("@%s mentioned (%s): %s", targetRoleSlug, sourceType, PreviewText(message, 140)),
 		map[string]any{"target_role_id": targetRoleID, "target_role_slug": targetRoleSlug, "source_type": sourceType, "source_id": sourceID, "message": message},
 	)
 	return nil

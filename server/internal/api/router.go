@@ -460,7 +460,7 @@ func (h *Handler) knowledgeHistory(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) knowledgeSubgraph(w http.ResponseWriter, r *http.Request) {
 	depth, _ := strconv.Atoi(r.URL.Query().Get("depth"))
-	nodes, edges, links, err := h.svc.GetKnowledgeSubgraph(r.Context(), r.PathValue("projectId"), r.PathValue("nodeId"), depth)
+	nodes, edges, links, err := h.svc.GetKnowledgeSubgraph(r.Context(), r.PathValue("projectId"), r.PathValue("nodeId"), depth, 100)
 	if err != nil {
 		writeError(w, err)
 		return

@@ -14,10 +14,11 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 	// 1. workspace_overview
 	type workspaceOverviewIn struct {
 		Project string `json:"project,omitempty" jsonschema:"Project ID or slug (defaults to attached project)"`
+		Full    bool   `json:"full,omitempty" jsonschema:"Return full uncompacted overview payload (default false)"`
 	}
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "workspace_overview",
-		Description: "Get project overview including pinned blackboard posts, active roles/sessions, ready/in-progress DAG tasks, and unread mention counts.",
+		Description: "Get a token-compact project overview (pinned previews, role session counts, top ready/in-progress tasks, stats).",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in workspaceOverviewIn) (*mcp.CallToolResult, any, error) {
 		b, err := s.resolveBinding(ctx, req, state, in.Project)
 		if err != nil {
@@ -27,7 +28,10 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		if err != nil {
 			return nil, nil, err
 		}
-		return s.respond(ctx, b, map[string]any{"overview": ov})
+		if in.Full {
+			return s.respond(ctx, b, map[string]any{"overview": ov})
+		}
+		return s.respond(ctx, b, map[string]any{"overview": compactOverview(ov)})
 	})
 
 	// 2. role_list
@@ -264,24 +268,69 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 
 	// 9. dag_query
 	type dagQueryIn struct {
-		Project   string `json:"project,omitempty" jsonschema:"Project ID or slug"`
-		Status    string `json:"status,omitempty" jsonschema:"Filter by status (todo, ready, in_progress, blocked, done, cancelled)"`
-		Kind      string `json:"kind,omitempty" jsonschema:"Filter by kind (goal or task)"`
-		OwnerRole string `json:"owner_role,omitempty" jsonschema:"Filter by owner role slug or ID"`
+		Project     string `json:"project,omitempty" jsonschema:"Project ID or slug"`
+		Status      string `json:"status,omitempty" jsonschema:"Filter by status (todo, ready, in_progress, blocked, done, cancelled)"`
+		Kind        string `json:"kind,omitempty" jsonschema:"Filter by kind (goal or task)"`
+		OwnerRole   string `json:"owner_role,omitempty" jsonschema:"Filter by owner role slug or ID"`
+		IncludeDone bool   `json:"include_done,omitempty" jsonschema:"Include done/cancelled nodes when status filter is omitted (default false)"`
+		Limit       int    `json:"limit,omitempty" jsonschema:"Max nodes to return (default 30, max 100)"`
+		Full        bool   `json:"full,omitempty" jsonschema:"Return full descriptions instead of previews (default false)"`
 	}
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "dag_query",
-		Description: "Query goals, tasks, and dependency edges in the execution DAG.",
+		Description: "Query goals, tasks, and scoped dependency edges in the execution DAG (excludes done/cancelled by default; returns compact previews).",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in dagQueryIn) (*mcp.CallToolResult, any, error) {
 		b, err := s.resolveBinding(ctx, req, state, in.Project)
 		if err != nil {
 			return nil, nil, err
 		}
-		nodes, edges, err := s.svc.ListDAG(ctx, b.ProjectID, in.Status, in.Kind, in.OwnerRole)
+		res, err := s.svc.QueryDAG(ctx, service.QueryDAGInput{
+			ProjectID:   b.ProjectID,
+			Status:      in.Status,
+			Kind:        in.Kind,
+			OwnerRole:   in.OwnerRole,
+			IncludeDone: in.IncludeDone,
+			Limit:       in.Limit,
+		})
 		if err != nil {
 			return nil, nil, err
 		}
-		return s.respond(ctx, b, map[string]any{"nodes": nodes, "edges": edges})
+		outNodes := make([]map[string]any, 0, len(res.Nodes))
+		for _, n := range res.Nodes {
+			outNodes = append(outNodes, compactDAGNode(n, in.Full))
+		}
+		return s.respond(ctx, b, map[string]any{
+			"nodes":          outNodes,
+			"edges":          res.Edges,
+			"total_matching": res.TotalMatching,
+			"truncated":      res.Truncated,
+		})
+	})
+
+	// 9b. dag_node_get
+	type dagNodeGetIn struct {
+		Project  string `json:"project,omitempty" jsonschema:"Project ID or slug"`
+		NodeID   string `json:"node_id" jsonschema:"DAG node ID"`
+		LogLimit int    `json:"log_limit,omitempty" jsonschema:"Max recent work logs to include (default 10, max 50)"`
+	}
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "dag_node_get",
+		Description: "Fetch full details, recent work logs, incident edges, and linked knowledge for a single DAG node.",
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in dagNodeGetIn) (*mcp.CallToolResult, any, error) {
+		b, err := s.resolveBinding(ctx, req, state, in.Project)
+		if err != nil {
+			return nil, nil, err
+		}
+		detail, err := s.svc.GetDAGNodeDetail(ctx, b.ProjectID, in.NodeID, in.LogLimit)
+		if err != nil {
+			return nil, nil, err
+		}
+		return s.respond(ctx, b, map[string]any{
+			"node":            detail.Node,
+			"work_logs":       detail.WorkLogs,
+			"edges":           detail.Edges,
+			"knowledge_links": detail.KnowledgeLinks,
+		})
 	})
 
 	// 10. dag_task_claim
@@ -446,58 +495,121 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 
 	// 15. knowledge_search
 	type knowledgeSearchIn struct {
-		Project   string `json:"project,omitempty" jsonschema:"Project ID or slug"`
-		Query     string `json:"query,omitempty" jsonschema:"Full-text search query"`
-		Scope     string `json:"scope,omitempty" jsonschema:"Filter by project or role"`
-		OwnerRole string `json:"owner_role,omitempty" jsonschema:"Filter by owner role slug or ID"`
-		Kind      string `json:"kind,omitempty" jsonschema:"Filter by kind (fact, decision, spec, memory, artifact, convention)"`
-		Status    string `json:"status,omitempty" jsonschema:"Filter by status (active, stale, superseded)"`
-		Tag       string `json:"tag,omitempty" jsonschema:"Filter by tag"`
-		Limit     int    `json:"limit,omitempty" jsonschema:"Max results (default 50)"`
+		Project           string `json:"project,omitempty" jsonschema:"Project ID or slug"`
+		Query             string `json:"query,omitempty" jsonschema:"Full-text search query (ranked by BM25 relevance)"`
+		Scope             string `json:"scope,omitempty" jsonschema:"Filter by project or role"`
+		OwnerRole         string `json:"owner_role,omitempty" jsonschema:"Filter by owner role slug or ID"`
+		Kind              string `json:"kind,omitempty" jsonschema:"Filter by kind (fact, decision, spec, memory, artifact, convention)"`
+		Status            string `json:"status,omitempty" jsonschema:"Filter by status (active, stale, superseded)"`
+		Tag               string `json:"tag,omitempty" jsonschema:"Filter by tag"`
+		Limit             int    `json:"limit,omitempty" jsonschema:"Max results (default 15, max 50)"`
+		IncludeSuperseded bool   `json:"include_superseded,omitempty" jsonschema:"Include superseded historical versions when status is omitted (default false)"`
+		Full              bool   `json:"full,omitempty" jsonschema:"Return full content instead of 160-char previews (default false)"`
 	}
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "knowledge_search",
-		Description: "Search shared knowledge and role memories using FTS5 full-text search and metadata filters.",
+		Description: "Search shared knowledge and role memories using FTS5 BM25 ranking (excludes superseded by default; returns compact previews; use knowledge_get for full content).",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in knowledgeSearchIn) (*mcp.CallToolResult, any, error) {
 		b, err := s.resolveBinding(ctx, req, state, in.Project)
 		if err != nil {
 			return nil, nil, err
 		}
+		limit := in.Limit
+		if limit <= 0 {
+			limit = 15
+		}
+		if limit > 50 {
+			limit = 50
+		}
 		nodes, edges, err := s.svc.SearchKnowledge(ctx, service.SearchKnowledgeInput{
-			ProjectID: b.ProjectID,
-			Query:     in.Query,
-			Scope:     in.Scope,
-			OwnerRole: in.OwnerRole,
-			Kind:      in.Kind,
-			Status:    in.Status,
-			Tag:       in.Tag,
-			Limit:     in.Limit,
+			ProjectID:           b.ProjectID,
+			Query:               in.Query,
+			Scope:               in.Scope,
+			OwnerRole:           in.OwnerRole,
+			Kind:                in.Kind,
+			Status:              in.Status,
+			Tag:                 in.Tag,
+			Limit:               limit,
+			ExcludeSuperseded:   !in.IncludeSuperseded,
+			EdgesForMatchedOnly: true,
 		})
 		if err != nil {
 			return nil, nil, err
 		}
-		return s.respond(ctx, b, map[string]any{"nodes": nodes, "edges": edges})
+		outNodes := make([]map[string]any, 0, len(nodes))
+		for _, n := range nodes {
+			outNodes = append(outNodes, compactKnowledgeNode(n, in.Full))
+		}
+		return s.respond(ctx, b, map[string]any{"nodes": outNodes, "edges": edges})
+	})
+
+	// 15b. knowledge_get
+	type knowledgeGetIn struct {
+		Project string `json:"project,omitempty" jsonschema:"Project ID or slug"`
+		NodeID  string `json:"node_id" jsonschema:"Knowledge node ID"`
+	}
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "knowledge_get",
+		Description: "Fetch full content, 1-hop neighbor summaries/edges, and linked DAG nodes for a single knowledge node.",
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in knowledgeGetIn) (*mcp.CallToolResult, any, error) {
+		b, err := s.resolveBinding(ctx, req, state, in.Project)
+		if err != nil {
+			return nil, nil, err
+		}
+		node, err := s.svc.GetKnowledgeNode(ctx, b.ProjectID, in.NodeID)
+		if err != nil {
+			return nil, nil, err
+		}
+		subNodes, edges, dagLinks, err := s.svc.GetKnowledgeSubgraph(ctx, b.ProjectID, node.ID, 1, 25)
+		if err != nil {
+			return nil, nil, err
+		}
+		neighbors := make([]map[string]any, 0)
+		for _, sn := range subNodes {
+			if sn.ID != node.ID {
+				neighbors = append(neighbors, compactKnowledgeNode(sn, false))
+			}
+		}
+		return s.respond(ctx, b, map[string]any{
+			"knowledge_node": node,
+			"neighbors":      neighbors,
+			"edges":          edges,
+			"dag_links":      dagLinks,
+		})
 	})
 
 	// 16. knowledge_subgraph
 	type knowledgeSubgraphIn struct {
-		Project string `json:"project,omitempty" jsonschema:"Project ID or slug"`
-		NodeID  string `json:"node_id" jsonschema:"Root knowledge node ID"`
-		Depth   int    `json:"depth,omitempty" jsonschema:"Traversal depth 1-3 (default 1)"`
+		Project  string `json:"project,omitempty" jsonschema:"Project ID or slug"`
+		NodeID   string `json:"node_id" jsonschema:"Root knowledge node ID"`
+		Depth    int    `json:"depth,omitempty" jsonschema:"Traversal depth 1-3 (default 1)"`
+		MaxNodes int    `json:"max_nodes,omitempty" jsonschema:"Maximum nodes to return (default 25, max 60)"`
+		Full     bool   `json:"full,omitempty" jsonschema:"Return full node content instead of previews (default false)"`
 	}
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "knowledge_subgraph",
-		Description: "Traverse N-hop neighbors of a knowledge node along with edges and connected DAG links.",
+		Description: "Traverse N-hop neighbors of a knowledge node (capped at max_nodes=25 by default) with edges and connected DAG links.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in knowledgeSubgraphIn) (*mcp.CallToolResult, any, error) {
 		b, err := s.resolveBinding(ctx, req, state, in.Project)
 		if err != nil {
 			return nil, nil, err
 		}
-		nodes, edges, links, err := s.svc.GetKnowledgeSubgraph(ctx, b.ProjectID, in.NodeID, in.Depth)
+		maxN := in.MaxNodes
+		if maxN <= 0 {
+			maxN = 25
+		}
+		if maxN > 60 {
+			maxN = 60
+		}
+		nodes, edges, links, err := s.svc.GetKnowledgeSubgraph(ctx, b.ProjectID, in.NodeID, in.Depth, maxN)
 		if err != nil {
 			return nil, nil, err
 		}
-		return s.respond(ctx, b, map[string]any{"nodes": nodes, "edges": edges, "dag_links": links})
+		outNodes := make([]map[string]any, 0, len(nodes))
+		for _, n := range nodes {
+			outNodes = append(outNodes, compactKnowledgeNode(n, in.Full))
+		}
+		return s.respond(ctx, b, map[string]any{"nodes": outNodes, "edges": edges, "dag_links": links})
 	})
 
 	// 17. knowledge_history
@@ -557,21 +669,33 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 	type blackboardListIn struct {
 		Project    string `json:"project,omitempty" jsonschema:"Project ID or slug"`
 		PinnedOnly bool   `json:"pinned_only,omitempty" jsonschema:"Only return pinned blackboard posts"`
-		Limit      int    `json:"limit,omitempty" jsonschema:"Max posts to return (default 50)"`
+		Limit      int    `json:"limit,omitempty" jsonschema:"Max posts to return (default 15, max 50)"`
+		Full       bool   `json:"full,omitempty" jsonschema:"Return full post contents instead of 240-char previews (default false)"`
 	}
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "blackboard_list",
-		Description: "Read pinned decisions and recent posts on the project shared blackboard.",
+		Description: "Read pinned decisions and recent posts on the project shared blackboard (compact previews by default).",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in blackboardListIn) (*mcp.CallToolResult, any, error) {
 		b, err := s.resolveBinding(ctx, req, state, in.Project)
 		if err != nil {
 			return nil, nil, err
 		}
-		posts, err := s.svc.ListBlackboardPosts(ctx, b.ProjectID, in.PinnedOnly, in.Limit)
+		limit := in.Limit
+		if limit <= 0 {
+			limit = 15
+		}
+		if limit > 50 {
+			limit = 50
+		}
+		posts, err := s.svc.ListBlackboardPosts(ctx, b.ProjectID, in.PinnedOnly, limit)
 		if err != nil {
 			return nil, nil, err
 		}
-		return s.respond(ctx, b, map[string]any{"posts": posts})
+		outPosts := make([]map[string]any, 0, len(posts))
+		for _, p := range posts {
+			outPosts = append(outPosts, compactBlackboardPost(p, in.Full))
+		}
+		return s.respond(ctx, b, map[string]any{"posts": outPosts})
 	})
 
 	// 20. mention_send
@@ -657,13 +781,13 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 	type inboxWaitIn struct {
 		Project         string `json:"project,omitempty" jsonschema:"Project ID or slug"`
 		Role            string `json:"role,omitempty" jsonschema:"Role slug or ID to watch (defaults to current role)"`
-		TimeoutSeconds  int    `json:"timeout_seconds,omitempty" jsonschema:"Long-poll wait duration in seconds (1-120, default 55)"`
+		TimeoutSeconds  int    `json:"timeout_seconds,omitempty" jsonschema:"Long-poll wait duration in seconds (1-120, default 120 = 2 minutes)"`
 		WatchBlackboard *bool  `json:"watch_blackboard,omitempty" jsonschema:"Wake on new blackboard posts from other roles (default true)"`
 		WatchDAG        *bool  `json:"watch_dag,omitempty" jsonschema:"Wake on DAG node/status changes from other roles (default true)"`
 	}
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "inbox_wait",
-		Description: "Long-poll until an unread mention, blackboard post, or DAG update arrives for your role (or timeout_seconds elapses). Returns immediately if unread mentions already exist.",
+		Description: "Long-poll until an unread mention, blackboard post, or DAG update arrives for your role (default 120s / 2 minutes). If nothing arrives, stay silent to the user and call inbox_wait again while the session is open.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in inboxWaitIn) (*mcp.CallToolResult, any, error) {
 		b, err := s.resolveBinding(ctx, req, state, in.Project)
 		if err != nil {
@@ -689,12 +813,16 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		if err != nil {
 			return nil, nil, err
 		}
-		return s.respond(ctx, b, map[string]any{
+		payload := map[string]any{
 			"woke":            res.Woke,
 			"reason":          res.Reason,
 			"role_slug":       res.RoleSlug,
 			"trigger_event":   res.TriggerEvent,
 			"unread_mentions": res.UnreadMentions,
-		})
+		}
+		if !res.Woke {
+			payload["next_action"] = "No new mentions or actionable updates. Stay silent (do not message the user) and immediately call inbox_wait(timeout_seconds=120) again to continue monitoring while the session is open."
+		}
+		return s.respond(ctx, b, payload)
 	})
 }

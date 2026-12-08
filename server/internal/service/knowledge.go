@@ -292,14 +292,16 @@ func (s *Service) MarkKnowledgeStatus(ctx context.Context, projectID, nodeID, ac
 }
 
 type SearchKnowledgeInput struct {
-	ProjectID string
-	Query     string
-	Scope     string
-	OwnerRole string
-	Kind      string
-	Status    string
-	Tag       string
-	Limit     int
+	ProjectID           string
+	Query               string
+	Scope               string
+	OwnerRole           string
+	Kind                string
+	Status              string
+	Tag                 string
+	Limit               int
+	ExcludeSuperseded   bool
+	EdgesForMatchedOnly bool
 }
 
 func sanitizeFTSQuery(q string) string {
@@ -340,7 +342,7 @@ func (s *Service) SearchKnowledge(ctx context.Context, in SearchKnowledgeInput) 
 
 	fts := sanitizeFTSQuery(in.Query)
 	if fts != "" {
-		sb.WriteString(`JOIN knowledge_fts f ON f.node_id = k.id WHERE k.project_id = ? AND knowledge_fts MATCH ? `)
+		sb.WriteString(`JOIN knowledge_fts ON knowledge_fts.node_id = k.id WHERE k.project_id = ? AND knowledge_fts MATCH ? `)
 		args = append(args, proj.ID, fts)
 	} else {
 		sb.WriteString(`WHERE k.project_id = ? `)
@@ -366,12 +368,18 @@ func (s *Service) SearchKnowledge(ctx context.Context, in SearchKnowledgeInput) 
 	if in.Status != "" {
 		sb.WriteString(`AND k.status = ? `)
 		args = append(args, in.Status)
+	} else if in.ExcludeSuperseded {
+		sb.WriteString(`AND k.status != 'superseded' `)
 	}
 	if in.Tag != "" {
 		sb.WriteString(`AND k.tags_json LIKE ? `)
 		args = append(args, `%"`+in.Tag+`"%`)
 	}
-	sb.WriteString(`ORDER BY k.updated_at DESC LIMIT ?`)
+	if fts != "" {
+		sb.WriteString(`ORDER BY bm25(knowledge_fts), k.updated_at DESC LIMIT ?`)
+	} else {
+		sb.WriteString(`ORDER BY k.updated_at DESC LIMIT ?`)
+	}
 	args = append(args, limit)
 
 	rows, err := s.db.QueryContext(ctx, sb.String(), args...)
@@ -416,12 +424,26 @@ func (s *Service) SearchKnowledge(ctx context.Context, in SearchKnowledgeInput) 
 		return nil, nil, err
 	}
 	defer eRows.Close()
+	matchedSet := make(map[string]struct{}, len(nodes))
+	if in.EdgesForMatchedOnly {
+		for _, n := range nodes {
+			matchedSet[n.ID] = struct{}{}
+		}
+	}
 	edges := make([]domain.KnowledgeEdge, 0)
 	for eRows.Next() {
 		var e domain.KnowledgeEdge
 		var ca string
 		if err := eRows.Scan(&e.ID, &e.ProjectID, &e.FromID, &e.ToID, &e.Relation, &e.Note, &ca); err != nil {
 			return nil, nil, err
+		}
+		if in.EdgesForMatchedOnly {
+			if _, ok1 := matchedSet[e.FromID]; !ok1 {
+				continue
+			}
+			if _, ok2 := matchedSet[e.ToID]; !ok2 {
+				continue
+			}
 		}
 		e.CreatedAt = parseTime(ca)
 		edges = append(edges, e)
@@ -510,7 +532,7 @@ func (s *Service) LinkDAGKnowledge(ctx context.Context, projectID, dagNodeID, kn
 	return link, nil
 }
 
-func (s *Service) GetKnowledgeSubgraph(ctx context.Context, projectID, rootID string, depth int) ([]domain.KnowledgeNode, []domain.KnowledgeEdge, []domain.DAGKnowledgeLink, error) {
+func (s *Service) GetKnowledgeSubgraph(ctx context.Context, projectID, rootID string, depth, maxNodes int) ([]domain.KnowledgeNode, []domain.KnowledgeEdge, []domain.DAGKnowledgeLink, error) {
 	proj, err := s.ResolveProject(ctx, projectID)
 	if err != nil {
 		return nil, nil, nil, err
@@ -525,6 +547,12 @@ func (s *Service) GetKnowledgeSubgraph(ctx context.Context, projectID, rootID st
 	if depth > 3 {
 		depth = 3
 	}
+	if maxNodes <= 0 {
+		maxNodes = 25
+	}
+	if maxNodes > 100 {
+		maxNodes = 100
+	}
 
 	_, allEdges, err := s.SearchKnowledge(ctx, SearchKnowledgeInput{ProjectID: proj.ID, Limit: 200})
 	if err != nil {
@@ -533,24 +561,24 @@ func (s *Service) GetKnowledgeSubgraph(ctx context.Context, projectID, rootID st
 
 	visited := map[string]bool{root.ID: true}
 	frontier := []string{root.ID}
-	subEdges := make([]domain.KnowledgeEdge, 0)
-	edgeSeen := map[string]bool{}
 
-	for d := 0; d < depth && len(frontier) > 0; d++ {
+	for d := 0; d < depth && len(frontier) > 0 && len(visited) < maxNodes; d++ {
 		var nextFrontier []string
 		frontierSet := map[string]bool{}
 		for _, id := range frontier {
 			frontierSet[id] = true
 		}
 		for _, e := range allEdges {
+			if len(visited) >= maxNodes {
+				break
+			}
 			if frontierSet[e.FromID] || frontierSet[e.ToID] {
-				if !edgeSeen[e.ID] {
-					edgeSeen[e.ID] = true
-					subEdges = append(subEdges, e)
-				}
 				if !visited[e.FromID] {
 					visited[e.FromID] = true
 					nextFrontier = append(nextFrontier, e.FromID)
+					if len(visited) >= maxNodes {
+						break
+					}
 				}
 				if !visited[e.ToID] {
 					visited[e.ToID] = true
@@ -559,6 +587,13 @@ func (s *Service) GetKnowledgeSubgraph(ctx context.Context, projectID, rootID st
 			}
 		}
 		frontier = nextFrontier
+	}
+
+	subEdges := make([]domain.KnowledgeEdge, 0)
+	for _, e := range allEdges {
+		if visited[e.FromID] && visited[e.ToID] {
+			subEdges = append(subEdges, e)
+		}
 	}
 
 	nodes := make([]domain.KnowledgeNode, 0, len(visited))
