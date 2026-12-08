@@ -246,14 +246,17 @@ func (h *Handler) upsertDAGNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Kind             string `json:"kind"`
-		Title            string `json:"title"`
-		Description      string `json:"description"`
-		Status           string `json:"status"`
-		Priority         int    `json:"priority"`
-		OwnerRole        string `json:"owner_role"`
-		ExpectedRevision int    `json:"expected_revision"`
-		ActorRole        string `json:"actor_role"`
+		Kind             string   `json:"kind"`
+		Title            string   `json:"title"`
+		Description      string   `json:"description"`
+		Status           string   `json:"status"`
+		Priority         int      `json:"priority"`
+		OwnerRole        string   `json:"owner_role"`
+		GoalID           string   `json:"goal_id"`
+		DependsOn        []string `json:"depends_on"`
+		SpawnedFrom      []string `json:"spawned_from"`
+		ExpectedRevision int      `json:"expected_revision"`
+		ActorRole        string   `json:"actor_role"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, fmt.Errorf("%w: %v", domain.ErrInvalidInput, err))
@@ -268,6 +271,9 @@ func (h *Handler) upsertDAGNode(w http.ResponseWriter, r *http.Request) {
 		Status:           domain.DAGStatus(body.Status),
 		Priority:         body.Priority,
 		OwnerRole:        body.OwnerRole,
+		GoalID:           body.GoalID,
+		DependsOn:        body.DependsOn,
+		SpawnedFrom:      body.SpawnedFrom,
 		ExpectedRevision: body.ExpectedRevision,
 		ActorRoleID:      h.actorRoleID(r, proj.ID, body.ActorRole),
 	})

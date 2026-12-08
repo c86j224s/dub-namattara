@@ -406,13 +406,15 @@ class _PulsingDotState extends State<PulsingDot> with SingleTickerProviderStateM
       ),
     );
     if (!widget.animate || _ctrl == null) return dot;
-    return AnimatedBuilder(
-      animation: _ctrl!,
-      builder: (_, child) {
-        final scale = 0.88 + 0.24 * _ctrl!.value;
-        return Transform.scale(scale: scale, child: child);
-      },
-      child: dot,
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _ctrl!,
+        builder: (_, child) {
+          final scale = 0.88 + 0.24 * _ctrl!.value;
+          return Transform.scale(scale: scale, child: child);
+        },
+        child: dot,
+      ),
     );
   }
 }
@@ -509,12 +511,23 @@ class DotGridBackground extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return CustomPaint(
-      painter: _DotGridPainter(
-        color: dotColor ?? Colors.white.withValues(alpha: 0.045),
-        spacing: spacing,
-      ),
-      child: child,
+    return Stack(
+      fit: StackFit.passthrough,
+      children: [
+        Positioned.fill(
+          child: IgnorePointer(
+            child: RepaintBoundary(
+              child: CustomPaint(
+                painter: _DotGridPainter(
+                  color: dotColor ?? Colors.white.withValues(alpha: 0.045),
+                  spacing: spacing,
+                ),
+              ),
+            ),
+          ),
+        ),
+        child,
+      ],
     );
   }
 }

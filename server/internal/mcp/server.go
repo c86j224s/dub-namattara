@@ -117,7 +117,8 @@ func (s *Server) newBoundMCPServer(hints connectHints) *mcp.Server {
 			"4) PERSISTENT STANDBY RULE: Do NOT stop or go idle after finishing a single goal or task while the session remains open and no new user instruction is given. " +
 			"Continuously monitor your inbox every 2 minutes by calling inbox_wait(timeout_seconds=120) (or using your host's 2-minute schedule/timer if available). " +
 			"If an inbox check returns with no new mentions or actionable work, SAY NOTHING to the user (stay completely silent) and immediately keep polling with inbox_wait(timeout_seconds=120) while the session stays open. " +
-			"5) List/search tools return compact previews by default; use dag_node_get or knowledge_get when you need full content or work logs.",
+			"5) List/search tools return compact previews by default; use dag_node_get or knowledge_get when you need full content or work logs. " +
+			"6) DAG GRAPH HYGIENE: When creating a task during ongoing work, attach it to its goal via goal_id AND connect it to the prior/originating task in the same dag_node_upsert call using depends_on (if blocked until prior completes) or spawned_from (if discovered from prior work but immediately runnable in parallel). Avoid leaving newly discovered tasks unlinked.",
 	})
 	s.registerTools(srv, state)
 	return srv

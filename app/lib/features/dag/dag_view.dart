@@ -99,7 +99,7 @@ class _DagViewState extends ConsumerState<DagView> {
               label: const Text('Add Edge'),
             ),
             FilledButton.icon(
-              onPressed: () => _showNodeDialog(context, projectId, roles),
+              onPressed: () => _showNodeDialog(context, projectId, roles, existingNodes: allNodes),
               icon: const Icon(Icons.add, size: 16),
               label: const Text('New Goal/Task'),
             ),
@@ -168,11 +168,23 @@ class _DagViewState extends ConsumerState<DagView> {
     );
   }
 
-  Future<void> _showNodeDialog(BuildContext context, String projectId, List<Role> roles, {DAGNode? existing}) async {
+  Future<void> _showNodeDialog(
+    BuildContext context,
+    String projectId,
+    List<Role> roles, {
+    DAGNode? existing,
+    List<DAGNode> existingNodes = const [],
+  }) async {
     final titleCtrl = TextEditingController(text: existing?.title ?? '');
     final descCtrl = TextEditingController(text: existing?.description ?? '');
     String kind = existing?.kind ?? 'task';
     String owner = existing?.ownerRoleSlug ?? (roles.firstOrNull?.slug ?? 'human');
+    String selectedGoalId = '';
+    String selectedPriorTaskId = '';
+    String linkRel = 'depends_on';
+
+    final goalNodes = existingNodes.where((n) => n.kind == 'goal').toList();
+    final taskNodes = existingNodes.where((n) => n.kind != 'goal').toList();
 
     final ok = await showDialog<bool>(
       context: context,
@@ -180,32 +192,74 @@ class _DagViewState extends ConsumerState<DagView> {
         builder: (ctx, setS) => AlertDialog(
           title: Text(existing == null ? 'New Goal / Task' : 'Edit Node'),
           content: SizedBox(
-            width: 420,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                DropdownButtonFormField<String>(
-                  initialValue: kind,
-                  decoration: const InputDecoration(labelText: 'Kind'),
-                  items: const [
-                    DropdownMenuItem(value: 'goal', child: Text('Goal')),
-                    DropdownMenuItem(value: 'task', child: Text('Task')),
-                  ],
-                  onChanged: (v) => setS(() => kind = v ?? 'task'),
-                ),
-                const SizedBox(height: 10),
-                TextField(controller: titleCtrl, decoration: const InputDecoration(labelText: 'Title')),
-                const SizedBox(height: 10),
-                TextField(controller: descCtrl, maxLines: 3, decoration: const InputDecoration(labelText: 'Description (@role supported)')),
-                const SizedBox(height: 10),
-                if (roles.isNotEmpty)
+            width: 440,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
                   DropdownButtonFormField<String>(
-                    initialValue: roles.any((r) => r.slug == owner) ? owner : roles.first.slug,
-                    decoration: const InputDecoration(labelText: 'Owner Role'),
-                    items: [for (final r in roles) DropdownMenuItem(value: r.slug, child: Text('@${r.slug}'))],
-                    onChanged: (v) => setS(() => owner = v ?? owner),
+                    initialValue: kind,
+                    decoration: const InputDecoration(labelText: 'Kind'),
+                    items: const [
+                      DropdownMenuItem(value: 'goal', child: Text('Goal')),
+                      DropdownMenuItem(value: 'task', child: Text('Task')),
+                    ],
+                    onChanged: (v) => setS(() => kind = v ?? 'task'),
                   ),
-              ],
+                  const SizedBox(height: 10),
+                  TextField(controller: titleCtrl, decoration: const InputDecoration(labelText: 'Title')),
+                  const SizedBox(height: 10),
+                  TextField(controller: descCtrl, maxLines: 3, decoration: const InputDecoration(labelText: 'Description (@role supported)')),
+                  const SizedBox(height: 10),
+                  if (roles.isNotEmpty)
+                    DropdownButtonFormField<String>(
+                      initialValue: roles.any((r) => r.slug == owner) ? owner : roles.first.slug,
+                      decoration: const InputDecoration(labelText: 'Owner Role'),
+                      items: [for (final r in roles) DropdownMenuItem(value: r.slug, child: Text('@${r.slug}'))],
+                      onChanged: (v) => setS(() => owner = v ?? owner),
+                    ),
+                  if (existing == null && kind == 'task') ...[
+                    if (goalNodes.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      DropdownButtonFormField<String>(
+                        initialValue: selectedGoalId,
+                        decoration: const InputDecoration(labelText: 'Goal (optional)'),
+                        items: [
+                          const DropdownMenuItem(value: '', child: Text('None (Standalone)')),
+                          for (final g in goalNodes)
+                            DropdownMenuItem(value: g.id, child: Text(g.title, overflow: TextOverflow.ellipsis)),
+                        ],
+                        onChanged: (v) => setS(() => selectedGoalId = v ?? ''),
+                      ),
+                    ],
+                    if (taskNodes.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      DropdownButtonFormField<String>(
+                        initialValue: selectedPriorTaskId,
+                        decoration: const InputDecoration(labelText: 'Follow / Depend on Task (optional)'),
+                        items: [
+                          const DropdownMenuItem(value: '', child: Text('None (Independent)')),
+                          for (final t in taskNodes)
+                            DropdownMenuItem(value: t.id, child: Text('[${t.status}] ${t.title}', overflow: TextOverflow.ellipsis)),
+                        ],
+                        onChanged: (v) => setS(() => selectedPriorTaskId = v ?? ''),
+                      ),
+                      if (selectedPriorTaskId.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        DropdownButtonFormField<String>(
+                          initialValue: linkRel,
+                          decoration: const InputDecoration(labelText: 'Link Type'),
+                          items: const [
+                            DropdownMenuItem(value: 'depends_on', child: Text('depends_on (Blocks until prior task is done)')),
+                            DropdownMenuItem(value: 'spawned_from', child: Text('spawned_from (Follow-up / parallel, non-blocking)')),
+                          ],
+                          onChanged: (v) => setS(() => linkRel = v ?? 'depends_on'),
+                        ),
+                      ],
+                    ],
+                  ],
+                ],
+              ),
             ),
           ),
           actions: [
@@ -223,6 +277,13 @@ class _DagViewState extends ConsumerState<DagView> {
             title: titleCtrl.text.trim(),
             description: descCtrl.text.trim(),
             ownerRole: owner,
+            goalId: (existing == null && kind == 'task' && selectedGoalId.isNotEmpty) ? selectedGoalId : null,
+            dependsOn: (existing == null && kind == 'task' && selectedPriorTaskId.isNotEmpty && linkRel == 'depends_on')
+                ? [selectedPriorTaskId]
+                : null,
+            spawnedFrom: (existing == null && kind == 'task' && selectedPriorTaskId.isNotEmpty && linkRel == 'spawned_from')
+                ? [selectedPriorTaskId]
+                : null,
           );
       invalidateProjectData(ref);
     }
@@ -255,6 +316,7 @@ class _DagViewState extends ConsumerState<DagView> {
                   decoration: const InputDecoration(labelText: 'Relation'),
                   items: const [
                     DropdownMenuItem(value: 'depends_on', child: Text('depends_on (From waits for To)')),
+                    DropdownMenuItem(value: 'spawned_from', child: Text('spawned_from (From follows To, non-blocking)')),
                     DropdownMenuItem(value: 'parent_of', child: Text('parent_of (From contains To)')),
                   ],
                   onChanged: (v) => setS(() => rel = v ?? 'depends_on'),
@@ -318,7 +380,7 @@ List<_GoalLane> _partitionGoalLanes(DAGData data) {
   for (final e in data.edges) {
     if (e.relation == 'parent_of') {
       parentChildren.putIfAbsent(e.fromNodeId, () => []).add(e.toNodeId);
-    } else if (e.relation == 'depends_on') {
+    } else if (e.relation == 'depends_on' || e.relation == 'spawned_from') {
       final fromNode = nodeById[e.fromNodeId];
       final toNode = nodeById[e.toNodeId];
       if (fromNode != null && toNode != null && fromNode.kind != 'goal' && toNode.kind != 'goal') {
@@ -515,16 +577,71 @@ class _DagSwimlanesView extends StatelessWidget {
                   const Padding(
                     padding: EdgeInsets.all(18),
                     child: Text(
-                      'No tasks linked to this goal yet. Use "Add Edge" (parent_of) to attach tasks.',
+                      'No tasks linked to this goal yet. Use "Add Edge" (parent_of) or New Goal/Task to attach tasks.',
                       style: TextStyle(fontSize: 12, color: Colors.white54),
                     ),
                   )
                 else
-                  _LaneGraphCanvas(
-                    tasks: lane.tasks,
-                    edges: lane.internalEdges,
-                    selectedId: selectedId,
-                    onSelect: onSelect,
+                  Builder(
+                    builder: (context) {
+                      final connectedIds = <String>{
+                        for (final e in lane.internalEdges) ...[e.fromNodeId, e.toNodeId],
+                      };
+                      final connectedTasks = lane.tasks.where((t) => connectedIds.contains(t.id)).toList();
+                      final unlinkedTasks = lane.tasks.where((t) => !connectedIds.contains(t.id)).toList();
+
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (connectedTasks.isNotEmpty)
+                            _LaneGraphCanvas(
+                              tasks: connectedTasks,
+                              edges: lane.internalEdges,
+                              selectedId: selectedId,
+                              onSelect: onSelect,
+                            ),
+                          if (unlinkedTasks.isNotEmpty) ...[
+                            if (connectedTasks.isNotEmpty) const Divider(height: 1),
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(18, 12, 18, 16),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Icon(Icons.grid_view_rounded, size: 13, color: Colors.white38),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        'PARALLEL / INDEPENDENT TASKS (${unlinkedTasks.length})',
+                                        style: const TextStyle(
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w700,
+                                          letterSpacing: 0.6,
+                                          color: Colors.white54,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 10),
+                                  Wrap(
+                                    spacing: 14,
+                                    runSpacing: 12,
+                                    children: [
+                                      for (final n in unlinkedTasks)
+                                        _DagTaskCard(
+                                          node: n,
+                                          selected: n.id == selectedId,
+                                          onTap: () => onSelect(n.id),
+                                        ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ],
+                      );
+                    },
                   ),
               ],
             ],
@@ -541,6 +658,168 @@ class _DagSwimlanesView extends StatelessWidget {
       },
     );
   }
+}
+
+bool _isBackPointerRelation(String rel) => rel == 'depends_on' || rel == 'spawned_from';
+
+class _DagTaskCard extends StatelessWidget {
+  final DAGNode node;
+  final bool selected;
+  final VoidCallback onTap;
+  final double width;
+  final double height;
+
+  const _DagTaskCard({
+    required this.node,
+    required this.selected,
+    required this.onTap,
+    this.width = 228.0,
+    this.height = 98.0,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final statusCol = AppTheme.dagStatusColor(node.status);
+    return GestureDetector(
+      onTap: onTap,
+      child: _AnimatedDashedBorder(
+        active: node.status == 'in_progress',
+        color: selected ? AppTheme.accent : statusCol,
+        selected: selected,
+        borderRadius: 12,
+        child: Container(
+          width: width,
+          height: height,
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: node.status == 'in_progress'
+                  ? [
+                      AppTheme.amber.withValues(alpha: 0.13),
+                      AppTheme.surfaceElevated,
+                    ]
+                  : const [
+                      Color(0xFF161F33),
+                      AppTheme.surfaceElevated,
+                    ],
+            ),
+            borderRadius: BorderRadius.circular(12),
+            border: node.status == 'in_progress'
+                ? null
+                : Border.all(
+                    color: selected ? AppTheme.accent : statusCol.withValues(alpha: 0.65),
+                    width: selected ? 2.4 : 1.2,
+                  ),
+            boxShadow: [
+              if (selected)
+                BoxShadow(
+                  color: AppTheme.accent.withValues(alpha: 0.25),
+                  blurRadius: 16,
+                ),
+            ],
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 4,
+                decoration: BoxDecoration(
+                  color: statusCol,
+                  borderRadius: const BorderRadius.horizontal(left: Radius.circular(12)),
+                ),
+              ),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 9, 10, 9),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          StatusBadge(label: node.kind.toUpperCase(), color: const Color(0xFF94A3B8)),
+                          const Spacer(),
+                          StatusBadge(label: node.status, color: statusCol),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Expanded(
+                        child: Text(
+                          node.title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5, height: 1.22),
+                        ),
+                      ),
+                      Row(
+                        children: [
+                          if (node.ownerRoleSlug.isNotEmpty) ...[
+                            RoleAvatar(slug: node.ownerRoleSlug, size: 16),
+                            const SizedBox(width: 5),
+                          ],
+                          Text(
+                            '@${node.ownerRoleSlug.isEmpty ? "unassigned" : node.ownerRoleSlug}',
+                            style: const TextStyle(fontSize: 11, color: Colors.white60),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _StaticEdgeRender {
+  final Path path;
+  final Offset p1;
+  final Offset p2;
+  final bool isSpawnedFrom;
+  final bool isActiveDep;
+  final List<Offset> staticDots;
+
+  const _StaticEdgeRender({
+    required this.path,
+    required this.p1,
+    required this.p2,
+    required this.isSpawnedFrom,
+    required this.isActiveDep,
+    this.staticDots = const [],
+  });
+}
+
+class _ActiveDotTrack {
+  final List<Offset> points;
+  final List<double> cumLengths;
+  final double totalLength;
+  final Color color;
+
+  const _ActiveDotTrack({
+    required this.points,
+    required this.cumLengths,
+    required this.totalLength,
+    required this.color,
+  });
+}
+
+class _RoutedLaneGraph {
+  final Map<String, Offset> positions;
+  final double width;
+  final double height;
+  final List<_StaticEdgeRender> staticEdges;
+  final List<_ActiveDotTrack> activeTracks;
+
+  const _RoutedLaneGraph({
+    required this.positions,
+    required this.width,
+    required this.height,
+    required this.staticEdges,
+    required this.activeTracks,
+  });
 }
 
 class _LaneGraphCanvas extends StatefulWidget {
@@ -573,20 +852,37 @@ class _LaneGraphCanvasState extends State<_LaneGraphCanvas> with SingleTickerPro
   static const double _padBottom = 36.0;
 
   AnimationController? _dotCtrl;
+  late _RoutedLaneGraph _routed;
 
-  bool _hasActiveDependencyEdges() {
-    final nodeById = {for (final t in widget.tasks) t.id: t};
-    for (final e in widget.edges) {
-      final endId = e.relation == 'depends_on' ? e.fromNodeId : e.toNodeId;
-      if (nodeById[endId]?.status == 'in_progress') {
-        return true;
-      }
-    }
-    return false;
+  void _rebuildGraph() {
+    final layout = _computeLayers(widget.tasks, widget.edges);
+    final positions = layout.positions;
+    final width = math.max(
+      580.0,
+      _padLeft + layout.cols * _cardW + math.max(0, layout.cols - 1) * _colGap + _padRight,
+    );
+    final height = math.max(
+      170.0,
+      _padTop + layout.rows * _cardH + math.max(0, layout.rows - 1) * _rowGap + _padBottom,
+    );
+    final computed = _computeRoutedEdges(
+      tasks: widget.tasks,
+      edges: widget.edges,
+      positions: positions,
+      gridCoords: layout.gridCoords,
+      rows: layout.rows,
+    );
+    _routed = _RoutedLaneGraph(
+      positions: positions,
+      width: width,
+      height: height,
+      staticEdges: computed.staticEdges,
+      activeTracks: computed.activeTracks,
+    );
   }
 
   void _syncDotAnimation() {
-    final active = _hasActiveDependencyEdges();
+    final active = _routed.activeTracks.isNotEmpty;
     if (active && _dotCtrl == null) {
       _dotCtrl = AnimationController(
         vsync: this,
@@ -601,12 +897,16 @@ class _LaneGraphCanvasState extends State<_LaneGraphCanvas> with SingleTickerPro
   @override
   void initState() {
     super.initState();
+    _rebuildGraph();
     _syncDotAnimation();
   }
 
   @override
   void didUpdateWidget(covariant _LaneGraphCanvas oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.tasks, widget.tasks) || !identical(oldWidget.edges, widget.edges)) {
+      _rebuildGraph();
+    }
     _syncDotAnimation();
   }
 
@@ -618,139 +918,41 @@ class _LaneGraphCanvasState extends State<_LaneGraphCanvas> with SingleTickerPro
 
   @override
   Widget build(BuildContext context) {
-    final layout = _computeLayers(widget.tasks, widget.edges);
-    final positions = layout.positions;
-    final width = math.max(
-      580.0,
-      _padLeft + layout.cols * _cardW + math.max(0, layout.cols - 1) * _colGap + _padRight,
-    );
-    final height = math.max(
-      170.0,
-      _padTop + layout.rows * _cardH + math.max(0, layout.rows - 1) * _rowGap + _padBottom,
-    );
-
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       child: SizedBox(
-        width: width,
-        height: height,
+        width: _routed.width,
+        height: _routed.height,
         child: DotGridBackground(
           dotColor: Colors.white.withValues(alpha: 0.04),
           child: Stack(
             children: [
-              CustomPaint(
-                size: Size(width, height),
-                painter: _LaneEdgePainter(
-                  tasks: widget.tasks,
-                  edges: widget.edges,
-                  positions: positions,
-                  gridCoords: layout.gridCoords,
-                  rows: layout.rows,
-                  cardW: _cardW,
-                  cardH: _cardH,
-                  colGap: _colGap,
-                  rowGap: _rowGap,
-                  padTop: _padTop,
-                  padBottom: _padBottom,
-                  dotAnimation: _dotCtrl,
+              RepaintBoundary(
+                child: CustomPaint(
+                  size: Size(_routed.width, _routed.height),
+                  painter: _StaticLaneEdgePainter(edges: _routed.staticEdges),
                 ),
               ),
+              if (_dotCtrl != null && _routed.activeTracks.isNotEmpty)
+                RepaintBoundary(
+                  child: CustomPaint(
+                    size: Size(_routed.width, _routed.height),
+                    painter: _ActiveDotFlowPainter(
+                      tracks: _routed.activeTracks,
+                      animation: _dotCtrl!,
+                    ),
+                  ),
+                ),
               for (final n in widget.tasks)
                 Positioned(
-                  left: positions[n.id]?.dx ?? _padLeft,
-                  top: positions[n.id]?.dy ?? _padTop,
-                  child: GestureDetector(
+                  left: _routed.positions[n.id]?.dx ?? _padLeft,
+                  top: _routed.positions[n.id]?.dy ?? _padTop,
+                  child: _DagTaskCard(
+                    node: n,
+                    selected: n.id == widget.selectedId,
                     onTap: () => widget.onSelect(n.id),
-                    child: _AnimatedDashedBorder(
-                      active: n.status == 'in_progress',
-                      color: n.id == widget.selectedId ? AppTheme.accent : AppTheme.dagStatusColor(n.status),
-                      selected: n.id == widget.selectedId,
-                      borderRadius: 12,
-                      child: Container(
-                        width: _cardW,
-                        height: _cardH,
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topLeft,
-                            end: Alignment.bottomRight,
-                            colors: n.status == 'in_progress'
-                                ? [
-                                    AppTheme.amber.withValues(alpha: 0.13),
-                                    AppTheme.surfaceElevated,
-                                  ]
-                                : const [
-                                    Color(0xFF161F33),
-                                    AppTheme.surfaceElevated,
-                                  ],
-                          ),
-                          borderRadius: BorderRadius.circular(12),
-                          border: n.status == 'in_progress'
-                              ? null
-                              : Border.all(
-                                  color: n.id == widget.selectedId
-                                      ? AppTheme.accent
-                                      : AppTheme.dagStatusColor(n.status).withValues(alpha: 0.65),
-                                  width: n.id == widget.selectedId ? 2.4 : 1.2,
-                                ),
-                          boxShadow: [
-                            if (n.id == widget.selectedId)
-                              BoxShadow(
-                                color: AppTheme.accent.withValues(alpha: 0.25),
-                                blurRadius: 16,
-                              ),
-                          ],
-                        ),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 4,
-                              decoration: BoxDecoration(
-                                color: AppTheme.dagStatusColor(n.status),
-                                borderRadius: const BorderRadius.horizontal(left: Radius.circular(12)),
-                              ),
-                            ),
-                            Expanded(
-                              child: Padding(
-                                padding: const EdgeInsets.fromLTRB(10, 9, 10, 9),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        StatusBadge(label: n.kind.toUpperCase(), color: const Color(0xFF94A3B8)),
-                                        const Spacer(),
-                                        StatusBadge(label: n.status, color: AppTheme.dagStatusColor(n.status)),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 6),
-                                    Expanded(
-                                      child: Text(
-                                        n.title,
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5, height: 1.22),
-                                      ),
-                                    ),
-                                    Row(
-                                      children: [
-                                        if (n.ownerRoleSlug.isNotEmpty) ...[
-                                          RoleAvatar(slug: n.ownerRoleSlug, size: 16),
-                                          const SizedBox(width: 5),
-                                        ],
-                                        Text(
-                                          '@${n.ownerRoleSlug.isEmpty ? "unassigned" : n.ownerRoleSlug}',
-                                          style: const TextStyle(fontSize: 11, color: Colors.white60),
-                                        ),
-                                      ],
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
+                    width: _cardW,
+                    height: _cardH,
                   ),
                 ),
             ],
@@ -769,7 +971,7 @@ class _LaneGraphCanvasState extends State<_LaneGraphCanvas> with SingleTickerPro
     final depth = <String, int>{for (final n in nodes) n.id: 0};
     for (var i = 0; i < nodes.length; i++) {
       for (final e in edges) {
-        if (e.relation == 'depends_on') {
+        if (_isBackPointerRelation(e.relation)) {
           final next = (depth[e.toNodeId] ?? 0) + 1;
           if (next > (depth[e.fromNodeId] ?? 0)) depth[e.fromNodeId] = next;
         } else {
@@ -797,52 +999,22 @@ class _LaneGraphCanvasState extends State<_LaneGraphCanvas> with SingleTickerPro
     final maxCol = layers.isEmpty ? 1 : (layers.last + 1);
     return (positions: result, gridCoords: gridCoords, cols: maxCol, rows: maxRow);
   }
-}
 
-class _LaneEdgePainter extends CustomPainter {
-  final List<DAGNode> tasks;
-  final List<DAGEdge> edges;
-  final Map<String, Offset> positions;
-  final Map<String, ({int col, int row})> gridCoords;
-  final int rows;
-  final double cardW;
-  final double cardH;
-  final double colGap;
-  final double rowGap;
-  final double padTop;
-  final double padBottom;
-  final Animation<double>? dotAnimation;
-
-  _LaneEdgePainter({
-    required this.tasks,
-    required this.edges,
-    required this.positions,
-    required this.gridCoords,
-    required this.rows,
-    required this.cardW,
-    required this.cardH,
-    required this.colGap,
-    required this.rowGap,
-    required this.padTop,
-    required this.padBottom,
-    this.dotAnimation,
-  }) : super(repaint: dotAnimation);
-
-  double _slotOffset(int slot, double step, double maxAbs) {
+  static double _slotOffset(int slot, double step, double maxAbs) {
     if (slot == 0) return 0.0;
     final mag = ((slot + 1) ~/ 2) * step;
     final signed = slot.isOdd ? mag : -mag;
     return signed.clamp(-maxAbs, maxAbs);
   }
 
-  double _distributePortY(double cardTop, int index, int total) {
-    if (total <= 1) return cardTop + cardH * 0.5;
+  static double _distributePortY(double cardTop, int index, int total) {
+    if (total <= 1) return cardTop + _cardH * 0.5;
     const margin = 20.0;
-    final usable = cardH - margin * 2;
+    const usable = _cardH - margin * 2;
     return cardTop + margin + (usable * index) / (total - 1);
   }
 
-  Path _buildRoundedPolylinePath(List<Offset> points, {double radius = 12.0}) {
+  static Path _buildRoundedPolylinePath(List<Offset> points, {double radius = 12.0}) {
     final path = Path();
     if (points.isEmpty) return path;
     if (points.length == 1) {
@@ -850,7 +1022,6 @@ class _LaneEdgePainter extends CustomPainter {
       return path;
     }
 
-    // Deduplicate consecutive near-identical points
     final clean = <Offset>[points.first];
     for (var i = 1; i < points.length; i++) {
       if ((points[i] - clean.last).distance > 0.5) {
@@ -876,7 +1047,6 @@ class _LaneEdgePainter extends CustomPainter {
 
       final u1 = v1 / d1;
       final u2 = v2 / d2;
-      // Skip collinear points
       if ((u1.dx + u2.dx).abs() < 0.01 && (u1.dy + u2.dy).abs() < 0.01) {
         continue;
       }
@@ -891,48 +1061,55 @@ class _LaneEdgePainter extends CustomPainter {
     return path;
   }
 
-  void _drawArrowHead(Canvas canvas, Offset tip, Color color) {
-    const len = 8.0;
-    const halfH = 4.2;
-    final arrow = Path()
-      ..moveTo(tip.dx, tip.dy)
-      ..lineTo(tip.dx - len, tip.dy - halfH)
-      ..lineTo(tip.dx - len, tip.dy + halfH)
-      ..close();
-    canvas.drawPath(
-      arrow,
-      Paint()
-        ..color = color
-        ..style = PaintingStyle.fill,
-    );
+  static List<Offset> _samplePathPoints(Path path, double spacing) {
+    final out = <Offset>[];
+    for (final metric in path.computeMetrics()) {
+      final total = metric.length;
+      for (double d = 0; d <= total - 4.0; d += spacing) {
+        final tan = metric.getTangentForOffset(d);
+        if (tan != null) out.add(tan.position);
+      }
+    }
+    return out;
   }
 
-  void _drawFlowingDots(Canvas canvas, Path path) {
-    const dotSpacing = 11.0;
-    final shift = (dotAnimation?.value ?? 0.0) * dotSpacing;
-    final glowPaint = Paint()
-      ..color = AppTheme.amber.withValues(alpha: 0.28)
-      ..style = PaintingStyle.fill;
-    final corePaint = Paint()
-      ..color = const Color(0xFFFBBF24)
-      ..style = PaintingStyle.fill;
+  static _ActiveDotTrack? _buildTrack(Path path, Color color) {
+    final pts = <Offset>[];
+    final cum = <double>[];
+    double baseOffset = 0.0;
+    const sampleStep = 4.0;
 
     for (final metric in path.computeMetrics()) {
       final total = metric.length;
-      for (double d = shift; d <= total - 4.0; d += dotSpacing) {
+      if (total <= 0) continue;
+      for (double d = 0.0; d < total; d += sampleStep) {
         final tan = metric.getTangentForOffset(d);
-        if (tan == null) continue;
-        canvas.drawCircle(tan.position, 4.4, glowPaint);
-        canvas.drawCircle(tan.position, 2.2, corePaint);
+        if (tan != null) {
+          pts.add(tan.position);
+          cum.add(baseOffset + d);
+        }
       }
+      final endTan = metric.getTangentForOffset(total);
+      if (endTan != null) {
+        pts.add(endTan.position);
+        cum.add(baseOffset + total);
+      }
+      baseOffset += total;
     }
+    if (pts.length < 2 || baseOffset <= 4.0) return null;
+    return _ActiveDotTrack(points: pts, cumLengths: cum, totalLength: baseOffset, color: color);
   }
 
-  @override
-  void paint(Canvas canvas, Size size) {
+  ({List<_StaticEdgeRender> staticEdges, List<_ActiveDotTrack> activeTracks}) _computeRoutedEdges({
+    required List<DAGNode> tasks,
+    required List<DAGEdge> edges,
+    required Map<String, Offset> positions,
+    required Map<String, ({int col, int row})> gridCoords,
+    required int rows,
+  }) {
     final nodeById = {for (final t in tasks) t.id: t};
     final cardRects = [
-      for (final pos in positions.values) Rect.fromLTWH(pos.dx, pos.dy, cardW, cardH).inflate(8.0),
+      for (final pos in positions.values) Rect.fromLTWH(pos.dx, pos.dy, _cardW, _cardH).inflate(8.0),
     ];
 
     bool horizontalClear(double x1, double x2, double y) {
@@ -946,16 +1123,13 @@ class _LaneEdgePainter extends CustomPainter {
       return true;
     }
 
-    // Build candidate corridors in top/inter-row/bottom whitespace
     final corridors = <double>[
-      padTop * 0.5,
-      for (var r = 0; r < rows - 1; r++) padTop + r * (cardH + rowGap) + cardH + rowGap * 0.5,
-      padTop + math.max(0, rows - 1) * (cardH + rowGap) + cardH + padBottom * 0.5,
+      _padTop * 0.5,
+      for (var r = 0; r < rows - 1; r++) _padTop + r * (_cardH + _rowGap) + _cardH + _rowGap * 0.5,
+      _padTop + math.max(0, rows - 1) * (_cardH + _rowGap) + _cardH + _padBottom * 0.5,
     ];
 
-    // Collect valid directed edges
     final directed = <({
-      DAGEdge edge,
       String startId,
       String endId,
       Offset startPos,
@@ -963,17 +1137,19 @@ class _LaneEdgePainter extends CustomPainter {
       int startCol,
       int endCol,
       bool isActiveDep,
+      bool isSpawnedFrom,
     })>[];
+
     for (final e in edges) {
-      final startId = e.relation == 'depends_on' ? e.toNodeId : e.fromNodeId;
-      final endId = e.relation == 'depends_on' ? e.fromNodeId : e.toNodeId;
+      final isBack = _isBackPointerRelation(e.relation);
+      final startId = isBack ? e.toNodeId : e.fromNodeId;
+      final endId = isBack ? e.fromNodeId : e.toNodeId;
       final startPos = positions[startId];
       final endPos = positions[endId];
       final startCoord = gridCoords[startId];
       final endCoord = gridCoords[endId];
       if (startPos == null || endPos == null || startCoord == null || endCoord == null) continue;
       directed.add((
-        edge: e,
         startId: startId,
         endId: endId,
         startPos: startPos,
@@ -981,10 +1157,10 @@ class _LaneEdgePainter extends CustomPainter {
         startCol: startCoord.col,
         endCol: endCoord.col,
         isActiveDep: nodeById[endId]?.status == 'in_progress',
+        isSpawnedFrom: e.relation == 'spawned_from',
       ));
     }
 
-    // Distribute outgoing and incoming port Y positions cleanly
     final outGroups = <String, List<int>>{};
     final inGroups = <String, List<int>>{};
     for (var i = 0; i < directed.length; i++) {
@@ -1013,9 +1189,8 @@ class _LaneEdgePainter extends CustomPainter {
 
     final gutterSlots = <int, int>{};
     final corridorSlots = <int, int>{};
-
-    final normalEdges = <({Path path, Offset p1, Offset p2})>[];
-    final activeEdges = <({Path path, Offset p1, Offset p2})>[];
+    final staticEdges = <_StaticEdgeRender>[];
+    final activeTracks = <_ActiveDotTrack>[];
 
     for (var i = 0; i < directed.length; i++) {
       final d = directed[i];
@@ -1024,7 +1199,7 @@ class _LaneEdgePainter extends CustomPainter {
 
       final startY = _distributePortY(d.startPos.dy, outIdx, outTotal);
       final endY = _distributePortY(d.endPos.dy, inIdx, inTotal);
-      final p1 = Offset(d.startPos.dx + cardW, startY);
+      final p1 = Offset(d.startPos.dx + _cardW, startY);
       final p2 = Offset(d.endPos.dx, endY);
 
       final waypoints = <Offset>[p1];
@@ -1032,7 +1207,7 @@ class _LaneEdgePainter extends CustomPainter {
         if ((startY - endY).abs() >= 1.5) {
           final slot = gutterSlots[d.startCol] ?? 0;
           gutterSlots[d.startCol] = slot + 1;
-          final minX = d.startPos.dx + cardW + 16.0;
+          final minX = d.startPos.dx + _cardW + 16.0;
           final maxX = d.endPos.dx - 16.0;
           final midX = ((p1.dx + p2.dx) * 0.5 + _slotOffset(slot, 7.0, 18.0)).clamp(minX, maxX);
           waypoints.addAll([Offset(midX, startY), Offset(midX, endY)]);
@@ -1040,21 +1215,19 @@ class _LaneEdgePainter extends CustomPainter {
       } else if (d.endCol > d.startCol + 1 && (startY - endY).abs() < 1.5 && horizontalClear(p1.dx, p2.dx, startY)) {
         // Straight horizontal corridor clear of intermediate cards
       } else {
-        // Route strictly through open vertical gutters + horizontal row corridors (never touching cards)
         final exitSlot = gutterSlots[d.startCol] ?? 0;
         gutterSlots[d.startCol] = exitSlot + 1;
-        final exitMin = d.startPos.dx + cardW + 16.0;
-        final exitMax = d.startPos.dx + cardW + colGap - 16.0;
+        final exitMin = d.startPos.dx + _cardW + 16.0;
+        final exitMax = d.startPos.dx + _cardW + _colGap - 16.0;
         final exitX = ((exitMin + exitMax) * 0.5 + _slotOffset(exitSlot, 7.0, 16.0)).clamp(exitMin, exitMax);
 
         final entryKey = d.endCol - 1;
         final entrySlot = gutterSlots[entryKey] ?? 0;
         gutterSlots[entryKey] = entrySlot + 1;
-        final entryMin = math.max(10.0, d.endPos.dx - colGap + 16.0);
+        final entryMin = math.max(10.0, d.endPos.dx - _colGap + 16.0);
         final entryMax = math.max(entryMin, d.endPos.dx - 16.0);
         final entryX = ((entryMin + entryMax) * 0.5 + _slotOffset(entrySlot, 7.0, 16.0)).clamp(entryMin, entryMax);
 
-        // Pick closest horizontal corridor
         final targetMidY = (startY + endY) * 0.5;
         var bestCorridorIdx = 0;
         var bestDist = double.infinity;
@@ -1079,14 +1252,49 @@ class _LaneEdgePainter extends CustomPainter {
       waypoints.add(p2);
 
       final path = _buildRoundedPolylinePath(waypoints);
+      final staticDots = (!d.isActiveDep && d.isSpawnedFrom) ? _samplePathPoints(path, 11.0) : const <Offset>[];
+      staticEdges.add(_StaticEdgeRender(
+        path: path,
+        p1: p1,
+        p2: p2,
+        isSpawnedFrom: d.isSpawnedFrom,
+        isActiveDep: d.isActiveDep,
+        staticDots: staticDots,
+      ));
+
       if (d.isActiveDep) {
-        activeEdges.add((path: path, p1: p1, p2: p2));
-      } else {
-        normalEdges.add((path: path, p1: p1, p2: p2));
+        final dotCol = d.isSpawnedFrom ? const Color(0xFFD8B4FE) : const Color(0xFFFBBF24);
+        final track = _buildTrack(path, dotCol);
+        if (track != null) activeTracks.add(track);
       }
     }
+    return (staticEdges: staticEdges, activeTracks: activeTracks);
+  }
+}
 
-    // Pass 1: Normal edges
+void _drawDagArrowHead(Canvas canvas, Offset tip, Color color) {
+  const len = 8.0;
+  const halfH = 4.2;
+  final arrow = Path()
+    ..moveTo(tip.dx, tip.dy)
+    ..lineTo(tip.dx - len, tip.dy - halfH)
+    ..lineTo(tip.dx - len, tip.dy + halfH)
+    ..close();
+  canvas.drawPath(
+    arrow,
+    Paint()
+      ..color = color
+      ..style = PaintingStyle.fill,
+  );
+}
+
+class _StaticLaneEdgePainter extends CustomPainter {
+  final List<_StaticEdgeRender> edges;
+
+  const _StaticLaneEdgePainter({required this.edges});
+
+  @override
+  void paint(Canvas canvas, Size size) {
     final glowPaint = Paint()
       ..color = AppTheme.accent.withValues(alpha: 0.14)
       ..strokeWidth = 4.5
@@ -1101,43 +1309,107 @@ class _LaneEdgePainter extends CustomPainter {
       ..strokeJoin = StrokeJoin.round
       ..style = PaintingStyle.stroke;
 
-    final portPaint = Paint()
-      ..color = AppTheme.cyan.withValues(alpha: 0.78)
-      ..style = PaintingStyle.fill;
-
-    for (final item in normalEdges) {
-      canvas.drawPath(item.path, glowPaint);
-      canvas.drawPath(item.path, linePaint);
-      canvas.drawCircle(item.p1, 2.5, portPaint);
-      _drawArrowHead(canvas, item.p2, AppTheme.cyan.withValues(alpha: 0.85));
-    }
-
-    // Pass 2: Active in_progress dependency edges (animated circular dots)
-    final activeGuidePaint = Paint()
-      ..color = AppTheme.amber.withValues(alpha: 0.18)
-      ..strokeWidth = 1.6
+    final spawnedGuidePaint = Paint()
+      ..color = const Color(0xFFA855F7).withValues(alpha: 0.22)
+      ..strokeWidth = 1.4
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round
       ..style = PaintingStyle.stroke;
 
-    final activePortPaint = Paint()
-      ..color = AppTheme.amber
+    final portPaint = Paint()
+      ..color = AppTheme.cyan.withValues(alpha: 0.78)
       ..style = PaintingStyle.fill;
 
-    for (final item in activeEdges) {
-      canvas.drawPath(item.path, activeGuidePaint);
-      _drawFlowingDots(canvas, item.path);
-      canvas.drawCircle(item.p1, 3.0, activePortPaint);
-      _drawArrowHead(canvas, item.p2, AppTheme.amber);
+    final spawnedPortPaint = Paint()
+      ..color = const Color(0xFFA855F7).withValues(alpha: 0.78)
+      ..style = PaintingStyle.fill;
+
+    final staticDotPaint = Paint()
+      ..color = const Color(0xFFA855F7).withValues(alpha: 0.75)
+      ..style = PaintingStyle.fill;
+
+    for (final item in edges) {
+      if (item.isActiveDep) {
+        final activeCol = item.isSpawnedFrom ? const Color(0xFFC084FC) : AppTheme.amber;
+        canvas.drawPath(
+          item.path,
+          Paint()
+            ..color = activeCol.withValues(alpha: 0.18)
+            ..strokeWidth = 1.6
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round
+            ..style = PaintingStyle.stroke,
+        );
+        canvas.drawCircle(
+          item.p1,
+          3.0,
+          Paint()
+            ..color = activeCol
+            ..style = PaintingStyle.fill,
+        );
+        _drawDagArrowHead(canvas, item.p2, activeCol);
+      } else if (item.isSpawnedFrom) {
+        canvas.drawPath(item.path, spawnedGuidePaint);
+        for (final pt in item.staticDots) {
+          canvas.drawCircle(pt, 1.7, staticDotPaint);
+        }
+        canvas.drawCircle(item.p1, 2.5, spawnedPortPaint);
+        _drawDagArrowHead(canvas, item.p2, const Color(0xFFA855F7).withValues(alpha: 0.85));
+      } else {
+        canvas.drawPath(item.path, glowPaint);
+        canvas.drawPath(item.path, linePaint);
+        canvas.drawCircle(item.p1, 2.5, portPaint);
+        _drawDagArrowHead(canvas, item.p2, AppTheme.cyan.withValues(alpha: 0.85));
+      }
     }
   }
 
   @override
-  bool shouldRepaint(covariant _LaneEdgePainter oldDelegate) =>
-      oldDelegate.edges != edges ||
-      oldDelegate.tasks != tasks ||
-      oldDelegate.positions != positions ||
-      oldDelegate.dotAnimation != dotAnimation;
+  bool shouldRepaint(covariant _StaticLaneEdgePainter oldDelegate) => !identical(oldDelegate.edges, edges);
+}
+
+class _ActiveDotFlowPainter extends CustomPainter {
+  final List<_ActiveDotTrack> tracks;
+  final Animation<double> animation;
+
+  _ActiveDotFlowPainter({
+    required this.tracks,
+    required this.animation,
+  }) : super(repaint: animation);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const dotSpacing = 11.0;
+    final shift = animation.value * dotSpacing;
+
+    for (final track in tracks) {
+      final glowPaint = Paint()
+        ..color = track.color.withValues(alpha: 0.28)
+        ..style = PaintingStyle.fill;
+      final corePaint = Paint()
+        ..color = track.color
+        ..style = PaintingStyle.fill;
+
+      var segIdx = 0;
+      final maxD = track.totalLength - 4.0;
+      for (double d = shift; d <= maxD; d += dotSpacing) {
+        while (segIdx + 1 < track.cumLengths.length - 1 && track.cumLengths[segIdx + 1] < d) {
+          segIdx++;
+        }
+        final d0 = track.cumLengths[segIdx];
+        final d1 = track.cumLengths[segIdx + 1];
+        final span = d1 - d0;
+        final t = span > 0.0001 ? ((d - d0) / span).clamp(0.0, 1.0) : 0.0;
+        final pos = Offset.lerp(track.points[segIdx], track.points[segIdx + 1], t)!;
+        canvas.drawCircle(pos, 4.4, glowPaint);
+        canvas.drawCircle(pos, 2.2, corePaint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _ActiveDotFlowPainter oldDelegate) =>
+      !identical(oldDelegate.tracks, tracks) || oldDelegate.animation != animation;
 }
 
 class _DagKanbanBoard extends StatelessWidget {
@@ -1357,34 +1629,34 @@ class _DagDetailDrawer extends ConsumerWidget {
           const Text('Work Logs', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
           const SizedBox(height: 8),
           Expanded(
-            child: FutureBuilder<List<WorkLog>>(
-              future: ref.read(apiClientProvider).listWorkLogs(projectId, node.id),
-              builder: (context, snap) {
-                final logs = snap.data ?? [];
-                if (logs.isEmpty) {
-                  return const Text('No work logs yet.', style: TextStyle(fontSize: 12, color: Colors.white38));
-                }
-                return ListView.separated(
-                  itemCount: logs.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 6),
-                  itemBuilder: (_, idx) {
-                    final l = logs[idx];
-                    return Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(color: AppTheme.card, borderRadius: BorderRadius.circular(8)),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('${l.kind} · @${l.roleSlug.isEmpty ? "human" : l.roleSlug}', style: const TextStyle(fontSize: 11, color: Colors.white54)),
-                          const SizedBox(height: 4),
-                          Text(l.content, style: const TextStyle(fontSize: 12)),
-                        ],
-                      ),
+            child: ref.watch(workLogsProvider((projectId: projectId, nodeId: node.id))).when(
+                  loading: () => const Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                  error: (e, _) => Text('Error: $e', style: const TextStyle(fontSize: 12, color: Colors.white54)),
+                  data: (logs) {
+                    if (logs.isEmpty) {
+                      return const Text('No work logs yet.', style: TextStyle(fontSize: 12, color: Colors.white38));
+                    }
+                    return ListView.separated(
+                      itemCount: logs.length,
+                      separatorBuilder: (_, _) => const SizedBox(height: 6),
+                      itemBuilder: (_, idx) {
+                        final l = logs[idx];
+                        return Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(color: AppTheme.card, borderRadius: BorderRadius.circular(8)),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('${l.kind} · @${l.roleSlug.isEmpty ? "human" : l.roleSlug}', style: const TextStyle(fontSize: 11, color: Colors.white54)),
+                              const SizedBox(height: 4),
+                              Text(l.content, style: const TextStyle(fontSize: 12)),
+                            ],
+                          ),
+                        );
+                      },
                     );
                   },
-                );
-              },
-            ),
+                ),
           ),
           const SizedBox(height: 8),
           Row(
@@ -1490,14 +1762,24 @@ class _AnimatedDashedBorderState extends State<_AnimatedDashedBorder> with Singl
           ),
         ],
       ),
-      child: CustomPaint(
-        foregroundPainter: _DashedRRectPainter(
-          animation: _controller!,
-          color: widget.color,
-          strokeWidth: widget.selected ? 2.6 : 2.1,
-          borderRadius: widget.borderRadius,
-        ),
-        child: widget.child,
+      child: Stack(
+        children: [
+          RepaintBoundary(child: widget.child),
+          Positioned.fill(
+            child: IgnorePointer(
+              child: RepaintBoundary(
+                child: CustomPaint(
+                  painter: _DashedRRectPainter(
+                    animation: _controller!,
+                    color: widget.color,
+                    strokeWidth: widget.selected ? 2.6 : 2.1,
+                    borderRadius: widget.borderRadius,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1518,16 +1800,26 @@ class _DashedRRectPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (size.width <= strokeWidth || size.height <= strokeWidth) return;
+
     const dashLen = 8.0;
     const gapLen = 5.0;
     const period = dashLen + gapLen;
 
-    final rect = Offset.zero & size;
-    final rrect = RRect.fromRectAndRadius(
-      rect.deflate(strokeWidth / 2),
-      Radius.circular(borderRadius),
-    );
-    final path = Path()..addRRect(rrect);
+    final left = strokeWidth * 0.5;
+    final top = strokeWidth * 0.5;
+    final w = size.width - strokeWidth;
+    final h = size.height - strokeWidth;
+    final right = left + w;
+    final bottom = top + h;
+    final r = math.max(0.0, math.min(borderRadius - strokeWidth * 0.5, math.min(w, h) * 0.5));
+
+    final topLen = math.max(0.0, w - 2 * r);
+    final sideLen = math.max(0.0, h - 2 * r);
+    final arcLen = r > 0 ? math.pi * 0.5 * r : 0.0;
+    final totalLen = 2 * topLen + 2 * sideLen + 4 * arcLen;
+    if (totalLen <= 0) return;
+
     final paint = Paint()
       ..color = color
       ..strokeWidth = strokeWidth
@@ -1535,18 +1827,65 @@ class _DashedRRectPainter extends CustomPainter {
       ..strokeCap = StrokeCap.round;
 
     final shift = animation.value * period;
-    for (final metric in path.computeMetrics()) {
-      final total = metric.length;
-      double dist = -period + shift;
-      while (dist < total) {
-        final start = math.max(0.0, dist);
-        final end = math.min(total, dist + dashLen);
-        if (end > start) {
-          canvas.drawPath(metric.extractPath(start, end), paint);
+
+    void drawLineSeg(double segStart, double segLen, Offset a, Offset b) {
+      if (segLen <= 0.0) return;
+      final segEnd = segStart + segLen;
+      final firstK = ((segStart - dashLen - shift) / period).floor();
+      for (var k = firstK; ; k++) {
+        final d0 = k * period + shift;
+        if (d0 >= segEnd) break;
+        final s = math.max(segStart, d0);
+        final e = math.min(segEnd, d0 + dashLen);
+        if (e > s) {
+          final t0 = (s - segStart) / segLen;
+          final t1 = (e - segStart) / segLen;
+          canvas.drawLine(Offset.lerp(a, b, t0)!, Offset.lerp(a, b, t1)!, paint);
         }
-        dist += period;
       }
     }
+
+    void drawArcSeg(double segStart, double segLen, Rect oval, double startAngle) {
+      if (segLen <= 0.0 || r <= 0.0) return;
+      final segEnd = segStart + segLen;
+      final firstK = ((segStart - dashLen - shift) / period).floor();
+      for (var k = firstK; ; k++) {
+        final d0 = k * period + shift;
+        if (d0 >= segEnd) break;
+        final s = math.max(segStart, d0);
+        final e = math.min(segEnd, d0 + dashLen);
+        if (e > s) {
+          final a0 = startAngle + (math.pi * 0.5) * ((s - segStart) / segLen);
+          final sweep = (math.pi * 0.5) * ((e - s) / segLen);
+          canvas.drawArc(oval, a0, sweep, false, paint);
+        }
+      }
+    }
+
+    var cursor = 0.0;
+    // Top
+    drawLineSeg(cursor, topLen, Offset(left + r, top), Offset(right - r, top));
+    cursor += topLen;
+    // Top-right corner
+    drawArcSeg(cursor, arcLen, Rect.fromCircle(center: Offset(right - r, top + r), radius: r), -math.pi * 0.5);
+    cursor += arcLen;
+    // Right
+    drawLineSeg(cursor, sideLen, Offset(right, top + r), Offset(right, bottom - r));
+    cursor += sideLen;
+    // Bottom-right corner
+    drawArcSeg(cursor, arcLen, Rect.fromCircle(center: Offset(right - r, bottom - r), radius: r), 0.0);
+    cursor += arcLen;
+    // Bottom
+    drawLineSeg(cursor, topLen, Offset(right - r, bottom), Offset(left + r, bottom));
+    cursor += topLen;
+    // Bottom-left corner
+    drawArcSeg(cursor, arcLen, Rect.fromCircle(center: Offset(left + r, bottom - r), radius: r), math.pi * 0.5);
+    cursor += arcLen;
+    // Left
+    drawLineSeg(cursor, sideLen, Offset(left, bottom - r), Offset(left, top + r));
+    cursor += sideLen;
+    // Top-left corner
+    drawArcSeg(cursor, arcLen, Rect.fromCircle(center: Offset(left + r, top + r), radius: r), math.pi);
   }
 
   @override

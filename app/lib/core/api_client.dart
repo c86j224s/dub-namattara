@@ -151,6 +151,9 @@ class ApiClient {
     String? status,
     int? priority,
     String? ownerRole,
+    String? goalId,
+    List<String>? dependsOn,
+    List<String>? spawnedFrom,
   }) async {
     final path = nodeId == null || nodeId.isEmpty
         ? '/api/v1/projects/$projectId/dag/nodes'
@@ -163,6 +166,9 @@ class ApiClient {
       if (status != null && status.isNotEmpty) 'status': status,
       'priority': ?priority,
       if (ownerRole != null && ownerRole.isNotEmpty) 'owner_role': ownerRole,
+      if (goalId != null && goalId.isNotEmpty) 'goal_id': goalId,
+      if (dependsOn != null && dependsOn.isNotEmpty) 'depends_on': dependsOn,
+      if (spawnedFrom != null && spawnedFrom.isNotEmpty) 'spawned_from': spawnedFrom,
     });
     return DAGNode.fromJson(res['node'] as Map<String, dynamic>);
   }

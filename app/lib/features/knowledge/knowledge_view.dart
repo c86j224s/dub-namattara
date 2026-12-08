@@ -366,9 +366,11 @@ class _KnowledgeGraphCanvas extends StatelessWidget {
           dotColor: Colors.white.withValues(alpha: 0.045),
           child: Stack(
             children: [
-              CustomPaint(
-                size: Size(width, height),
-                painter: _KnowledgeEdgePainter(edges: data.edges, positions: positions),
+              RepaintBoundary(
+                child: CustomPaint(
+                  size: Size(width, height),
+                  painter: _KnowledgeEdgePainter(edges: data.edges, positions: positions),
+                ),
               ),
               for (final n in data.nodes)
                 Positioned(
@@ -504,7 +506,8 @@ class _KnowledgeEdgePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _KnowledgeEdgePainter oldDelegate) => true;
+  bool shouldRepaint(covariant _KnowledgeEdgePainter oldDelegate) =>
+      oldDelegate.edges != edges || oldDelegate.positions != positions;
 }
 
 class _KnowledgeInspector extends ConsumerWidget {
@@ -634,22 +637,20 @@ class _KnowledgeInspector extends ConsumerWidget {
                   ],
                   const Text('Version History', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12, color: Colors.white60)),
                   const SizedBox(height: 6),
-                  FutureBuilder<List<KnowledgeNode>>(
-                    future: ref.read(apiClientProvider).knowledgeHistory(projectId, node.id),
-                    builder: (context, snap) {
-                      final hist = snap.data ?? [];
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          for (final h in hist)
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 4),
-                              child: Text('• [${h.status}] ${h.title} (rev ${h.revision})', style: const TextStyle(fontSize: 12)),
-                            ),
-                        ],
-                      );
-                    },
-                  ),
+                  ref.watch(knowledgeHistoryProvider((projectId: projectId, nodeId: node.id))).when(
+                        loading: () => const SizedBox(height: 24, child: Center(child: CircularProgressIndicator(strokeWidth: 2))),
+                        error: (e, _) => Text('Error: $e', style: const TextStyle(fontSize: 12, color: Colors.white54)),
+                        data: (hist) => Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            for (final h in hist)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 4),
+                                child: Text('• [${h.status}] ${h.title} (rev ${h.revision})', style: const TextStyle(fontSize: 12)),
+                              ),
+                          ],
+                        ),
+                      ),
                 ],
               ),
             ),

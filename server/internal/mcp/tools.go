@@ -188,19 +188,22 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 
 	// 6. dag_node_upsert
 	type dagNodeUpsertIn struct {
-		Project          string `json:"project,omitempty" jsonschema:"Project ID or slug"`
-		NodeID           string `json:"node_id,omitempty" jsonschema:"Existing DAG node ID when updating"`
-		Kind             string `json:"kind,omitempty" jsonschema:"goal or task (default: task)"`
-		Title            string `json:"title,omitempty" jsonschema:"Node title"`
-		Description      string `json:"description,omitempty" jsonschema:"Detailed description (supports @role mentions)"`
-		Status           string `json:"status,omitempty" jsonschema:"todo, ready, in_progress, blocked, done, or cancelled"`
-		Priority         int    `json:"priority,omitempty" jsonschema:"Priority integer (higher = more urgent)"`
-		OwnerRole        string `json:"owner_role,omitempty" jsonschema:"Owner role slug or ID"`
-		ExpectedRevision int    `json:"expected_revision,omitempty" jsonschema:"Optional optimistic lock revision"`
+		Project          string   `json:"project,omitempty" jsonschema:"Project ID or slug"`
+		NodeID           string   `json:"node_id,omitempty" jsonschema:"Existing DAG node ID when updating"`
+		Kind             string   `json:"kind,omitempty" jsonschema:"goal or task (default: task)"`
+		Title            string   `json:"title,omitempty" jsonschema:"Node title"`
+		Description      string   `json:"description,omitempty" jsonschema:"Detailed description (supports @role mentions)"`
+		Status           string   `json:"status,omitempty" jsonschema:"todo, ready, in_progress, blocked, done, or cancelled"`
+		Priority         int      `json:"priority,omitempty" jsonschema:"Priority integer (higher = more urgent)"`
+		OwnerRole        string   `json:"owner_role,omitempty" jsonschema:"Owner role slug or ID"`
+		GoalID           string   `json:"goal_id,omitempty" jsonschema:"Optional parent goal node ID to attach (parent_of goal -> node)"`
+		DependsOn        []string `json:"depends_on,omitempty" jsonschema:"Optional prerequisite task IDs that block this node until done"`
+		SpawnedFrom      []string `json:"spawned_from,omitempty" jsonschema:"Optional originating task IDs discovered during work (non-blocking parallel flow)"`
+		ExpectedRevision int      `json:"expected_revision,omitempty" jsonschema:"Optional optimistic lock revision"`
 	}
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "dag_node_upsert",
-		Description: "Create or update a goal or task node in the execution DAG. Updating another role's node triggers a soft-ownership notification.",
+		Description: "Create or update a goal or task node in the execution DAG, optionally linking goal_id, depends_on (blocking), and spawned_from (non-blocking follow-up) in one call. Updating another role's node triggers a soft-ownership notification.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in dagNodeUpsertIn) (*mcp.CallToolResult, any, error) {
 		b, err := s.resolveBinding(ctx, req, state, in.Project)
 		if err != nil {
@@ -215,6 +218,9 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 			Status:           domain.DAGStatus(in.Status),
 			Priority:         in.Priority,
 			OwnerRole:        in.OwnerRole,
+			GoalID:           in.GoalID,
+			DependsOn:        in.DependsOn,
+			SpawnedFrom:      in.SpawnedFrom,
 			ExpectedRevision: in.ExpectedRevision,
 			ActorRoleID:      b.RoleID,
 			ActorSessionID:   b.SessionID,
@@ -228,13 +234,13 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 	// 7. dag_edge_add
 	type dagEdgeAddIn struct {
 		Project    string `json:"project,omitempty" jsonschema:"Project ID or slug"`
-		FromNodeID string `json:"from_node_id" jsonschema:"Source node ID (e.g. dependent task or parent goal)"`
-		ToNodeID   string `json:"to_node_id" jsonschema:"Target node ID (e.g. prerequisite task or child task)"`
-		Relation   string `json:"relation,omitempty" jsonschema:"depends_on (default) or parent_of"`
+		FromNodeID string `json:"from_node_id" jsonschema:"Source node ID (e.g. dependent/follow-up task or parent goal)"`
+		ToNodeID   string `json:"to_node_id" jsonschema:"Target node ID (e.g. prerequisite/origin task or child task)"`
+		Relation   string `json:"relation,omitempty" jsonschema:"depends_on (blocking, default), spawned_from (non-blocking follow-up), or parent_of"`
 	}
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "dag_edge_add",
-		Description: "Add a dependency or parent_of edge in the execution DAG. Rejects cycles and automatically updates ready status.",
+		Description: "Add a depends_on (blocking), spawned_from (non-blocking follow-up), or parent_of edge in the execution DAG. Rejects cycles and automatically updates ready status.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in dagEdgeAddIn) (*mcp.CallToolResult, any, error) {
 		b, err := s.resolveBinding(ctx, req, state, in.Project)
 		if err != nil {

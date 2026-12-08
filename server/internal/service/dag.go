@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -17,7 +18,10 @@ type UpsertDAGNodeInput struct {
 	Description      string
 	Status           domain.DAGStatus
 	Priority         int
-	OwnerRole        string // role ID or slug
+	OwnerRole        string   // role ID or slug
+	GoalID           string   // optional: creates parent_of(goal -> node)
+	DependsOn        []string // optional: creates depends_on(node -> dep) (blocking)
+	SpawnedFrom      []string // optional: creates spawned_from(node -> origin) (non-blocking)
 	ExpectedRevision int
 	ActorRoleID      string
 	ActorSessionID   string
@@ -42,6 +46,26 @@ func (s *Service) UpsertDAGNode(ctx context.Context, in UpsertDAGNodeInput) (dom
 		ownerRoleID = r.ID
 	} else if in.NodeID == "" {
 		ownerRoleID = actor.RoleID
+	}
+
+	if strings.TrimSpace(in.GoalID) != "" {
+		if _, err := s.GetDAGNode(ctx, proj.ID, strings.TrimSpace(in.GoalID)); err != nil {
+			return domain.DAGNode{}, err
+		}
+	}
+	for _, depID := range in.DependsOn {
+		if id := strings.TrimSpace(depID); id != "" {
+			if _, err := s.GetDAGNode(ctx, proj.ID, id); err != nil {
+				return domain.DAGNode{}, err
+			}
+		}
+	}
+	for _, originID := range in.SpawnedFrom {
+		if id := strings.TrimSpace(originID); id != "" {
+			if _, err := s.GetDAGNode(ctx, proj.ID, id); err != nil {
+				return domain.DAGNode{}, err
+			}
+		}
 	}
 
 	now := nowUTC()
@@ -77,6 +101,9 @@ func (s *Service) UpsertDAGNode(ctx context.Context, in UpsertDAGNodeInput) (dom
 			node.Priority, node.OwnerRoleID, formatTime(now), formatTime(now),
 		)
 		if err != nil {
+			return domain.DAGNode{}, err
+		}
+		if err := s.applyOneShotLinks(ctx, proj.ID, node.ID, in.GoalID, in.DependsOn, in.SpawnedFrom, actor.RoleID, actor.SessionID); err != nil {
 			return domain.DAGNode{}, err
 		}
 		_ = s.recomputeReadyStatus(ctx, proj.ID)
@@ -131,6 +158,9 @@ func (s *Service) UpsertDAGNode(ctx context.Context, in UpsertDAGNodeInput) (dom
 	if err != nil {
 		return domain.DAGNode{}, err
 	}
+	if err := s.applyOneShotLinks(ctx, proj.ID, existing.ID, in.GoalID, in.DependsOn, in.SpawnedFrom, actor.RoleID, actor.SessionID); err != nil {
+		return domain.DAGNode{}, err
+	}
 	_ = s.recomputeReadyStatus(ctx, proj.ID)
 	updated, err := s.GetDAGNode(ctx, proj.ID, existing.ID)
 	if err != nil {
@@ -148,6 +178,44 @@ func (s *Service) UpsertDAGNode(ctx context.Context, in UpsertDAGNodeInput) (dom
 		_ = s.createMentionsFromText(ctx, proj.ID, actor, "dag_node", updated.ID, updated.Description)
 	}
 	return updated, nil
+}
+
+func (s *Service) applyOneShotLinks(ctx context.Context, projectID, nodeID, goalID string, dependsOn, spawnedFrom []string, actorRoleID, actorSessID string) error {
+	addIgnoreConflict := func(fromID, toID string, rel domain.DAGRelation) error {
+		_, err := s.AddDAGEdge(ctx, projectID, fromID, toID, rel, actorRoleID, actorSessID)
+		if err != nil && !errors.Is(err, domain.ErrConflict) {
+			return err
+		}
+		return nil
+	}
+	if gid := strings.TrimSpace(goalID); gid != "" && gid != nodeID {
+		if err := addIgnoreConflict(gid, nodeID, domain.DAGRelParentOf); err != nil {
+			return err
+		}
+	}
+	seenDep := make(map[string]bool)
+	for _, raw := range dependsOn {
+		id := strings.TrimSpace(raw)
+		if id == "" || seenDep[id] {
+			continue
+		}
+		seenDep[id] = true
+		if err := addIgnoreConflict(nodeID, id, domain.DAGRelDependsOn); err != nil {
+			return err
+		}
+	}
+	seenSpawn := make(map[string]bool)
+	for _, raw := range spawnedFrom {
+		id := strings.TrimSpace(raw)
+		if id == "" || seenSpawn[id] {
+			continue
+		}
+		seenSpawn[id] = true
+		if err := addIgnoreConflict(nodeID, id, domain.DAGRelSpawnedFrom); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Service) GetDAGNode(ctx context.Context, projectID, nodeID string) (domain.DAGNode, error) {
@@ -267,6 +335,11 @@ func (s *Service) AddDAGEdge(ctx context.Context, projectID, fromID, toID string
 	}
 	if relation == "" {
 		relation = domain.DAGRelDependsOn
+	}
+	switch relation {
+	case domain.DAGRelDependsOn, domain.DAGRelParentOf, domain.DAGRelSpawnedFrom:
+	default:
+		return domain.DAGEdge{}, fmt.Errorf("%w: invalid dag relation %q", domain.ErrInvalidInput, relation)
 	}
 	if _, err := s.GetDAGNode(ctx, proj.ID, fromID); err != nil {
 		return domain.DAGEdge{}, err

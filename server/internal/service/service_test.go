@@ -484,3 +484,82 @@ func TestQueryMentionsPaginationAndParticipant(t *testing.T) {
 		t.Fatalf("unexpected page 3 message: %+v", p3.Mentions)
 	}
 }
+
+func TestDAGSpawnedFromAndOneShotUpsert(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := newTestService(t)
+
+	proj, _, err := svc.CreateProject(ctx, service.CreateProjectInput{Slug: "dag-one-shot", Name: "DAG One Shot"})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	_, _, sess, err := svc.AttachSession(ctx, service.AttachSessionInput{
+		Project: proj.ID, Role: "backend", ClientType: "codex", AutoCreate: true,
+	})
+	if err != nil {
+		t.Fatalf("AttachSession: %v", err)
+	}
+
+	goal, err := svc.UpsertDAGNode(ctx, service.UpsertDAGNodeInput{
+		ProjectID: proj.ID, Kind: domain.DAGKindGoal, Title: "Ship Feature", ActorSessionID: sess.ID,
+	})
+	if err != nil {
+		t.Fatalf("create goal: %v", err)
+	}
+	t1, err := svc.UpsertDAGNode(ctx, service.UpsertDAGNodeInput{
+		ProjectID: proj.ID, Kind: domain.DAGKindTask, Title: "Initial Task", GoalID: goal.ID, ActorSessionID: sess.ID,
+	})
+	if err != nil {
+		t.Fatalf("create t1: %v", err)
+	}
+
+	// Blocking one-shot depends_on -> status becomes todo
+	tDep, err := svc.UpsertDAGNode(ctx, service.UpsertDAGNodeInput{
+		ProjectID: proj.ID, Kind: domain.DAGKindTask, Title: "Blocked Followup",
+		GoalID: goal.ID, DependsOn: []string{t1.ID}, ActorSessionID: sess.ID,
+	})
+	if err != nil {
+		t.Fatalf("create tDep: %v", err)
+	}
+	if tDep.Status != domain.DAGStatusTodo {
+		t.Fatalf("expected tDep status todo while t1 unfinished, got %s", tDep.Status)
+	}
+
+	// Non-blocking one-shot spawned_from -> status stays ready
+	tSpawn, err := svc.UpsertDAGNode(ctx, service.UpsertDAGNodeInput{
+		ProjectID: proj.ID, Kind: domain.DAGKindTask, Title: "Parallel Followup",
+		GoalID: goal.ID, SpawnedFrom: []string{t1.ID}, ActorSessionID: sess.ID,
+	})
+	if err != nil {
+		t.Fatalf("create tSpawn: %v", err)
+	}
+	if tSpawn.Status != domain.DAGStatusReady {
+		t.Fatalf("expected tSpawn status ready for non-blocking spawned_from, got %s", tSpawn.Status)
+	}
+
+	_, edges, err := svc.ListDAG(ctx, proj.ID, "", "", "")
+	if err != nil {
+		t.Fatalf("ListDAG: %v", err)
+	}
+	hasEdge := func(from, to string, rel domain.DAGRelation) bool {
+		for _, e := range edges {
+			if e.FromNodeID == from && e.ToNodeID == to && e.Relation == rel {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasEdge(goal.ID, tDep.ID, domain.DAGRelParentOf) ||
+		!hasEdge(tDep.ID, t1.ID, domain.DAGRelDependsOn) ||
+		!hasEdge(goal.ID, tSpawn.ID, domain.DAGRelParentOf) ||
+		!hasEdge(tSpawn.ID, t1.ID, domain.DAGRelSpawnedFrom) {
+		t.Fatalf("missing expected one-shot edges: %+v", edges)
+	}
+
+	if _, err := svc.AddDAGEdge(ctx, proj.ID, t1.ID, tSpawn.ID, domain.DAGRelSpawnedFrom, "", sess.ID); !errors.Is(err, domain.ErrCycleDetected) {
+		t.Fatalf("expected ErrCycleDetected on spawned_from cycle, got %v", err)
+	}
+	if _, err := svc.AddDAGEdge(ctx, proj.ID, t1.ID, tSpawn.ID, domain.DAGRelation("bogus"), "", sess.ID); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput on bogus relation, got %v", err)
+	}
+}

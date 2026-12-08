@@ -256,6 +256,15 @@ final activityProvider = FutureProvider<List<ActivityEvent>>((ref) async {
   return ref.watch(apiClientProvider).listActivity(pid, crossDomainOnly: crossOnly);
 });
 
+final workLogsProvider = FutureProvider.family<List<WorkLog>, ({String projectId, String nodeId})>((ref, key) async {
+  return ref.watch(apiClientProvider).listWorkLogs(key.projectId, key.nodeId);
+});
+
+final knowledgeHistoryProvider =
+    FutureProvider.family<List<KnowledgeNode>, ({String projectId, String nodeId})>((ref, key) async {
+  return ref.watch(apiClientProvider).knowledgeHistory(key.projectId, key.nodeId);
+});
+
 void invalidateProjectData(WidgetRef ref) {
   ref.invalidate(rolesProvider);
   ref.invalidate(dagProvider);
@@ -264,4 +273,6 @@ void invalidateProjectData(WidgetRef ref) {
   ref.invalidate(humanInboxProvider);
   ref.read(humanChatProvider.notifier).refreshLatest();
   ref.invalidate(activityProvider);
+  ref.invalidate(workLogsProvider);
+  ref.invalidate(knowledgeHistoryProvider);
 }

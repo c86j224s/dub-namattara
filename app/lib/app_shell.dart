@@ -23,18 +23,31 @@ class _AppShellState extends ConsumerState<AppShell> {
   final ProjectEventStream _sse = ProjectEventStream();
   String? _connectedProjectId;
   Timer? _fallbackTimer;
+  Timer? _sseDebounceTimer;
 
   @override
   void dispose() {
     _fallbackTimer?.cancel();
+    _sseDebounceTimer?.cancel();
     _sse.dispose();
     super.dispose();
+  }
+
+  void _scheduleSSERefresh() {
+    if (_sseDebounceTimer?.isActive ?? false) return;
+    _sseDebounceTimer = Timer(const Duration(milliseconds: 300), () {
+      _sseDebounceTimer = null;
+      if (mounted) {
+        invalidateProjectData(ref);
+      }
+    });
   }
 
   void _syncSSE(String? projectId) {
     if (projectId == _connectedProjectId) return;
     _connectedProjectId = projectId;
     _fallbackTimer?.cancel();
+    _sseDebounceTimer?.cancel();
     _sse.dispose();
     if (projectId == null) {
       Future.microtask(() => ref.read(sseConnectedProvider.notifier).setConnected(false));
@@ -43,7 +56,7 @@ class _AppShellState extends ConsumerState<AppShell> {
     final base = ref.read(apiClientProvider).baseUrl;
     _sse.connect(
       '$base/api/v1/projects/$projectId/events',
-      (eventName, data) => invalidateProjectData(ref),
+      (eventName, data) => _scheduleSSERefresh(),
       (connected) {
         Future.microtask(() {
           if (mounted) {
