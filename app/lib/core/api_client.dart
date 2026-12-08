@@ -320,8 +320,12 @@ class ApiClient {
   }
 
   Future<void> sendMention(String projectId, String targetRole, String message) async {
+    await sendMentions(projectId, [targetRole], message);
+  }
+
+  Future<void> sendMentions(String projectId, List<String> targetRoles, String message) async {
     await _request('POST', '/api/v1/projects/$projectId/mentions', body: {
-      'target_role': targetRole,
+      'target_roles': targetRoles,
       'message': message,
     });
   }

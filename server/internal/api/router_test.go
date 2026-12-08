@@ -86,4 +86,14 @@ func TestRESTEndpoints(t *testing.T) {
 	} else if !bytes.Contains(rec.Body.Bytes(), []byte("1 unread mention(s)")) {
 		t.Fatalf("expected hook-text message, got %s", rec.Body.String())
 	}
+
+	if rec := doReq(http.MethodPost, "/api/v1/projects/demo/mentions", map[string]any{
+		"target_roles": []string{"backend", "human", "backend"},
+		"message":      "Multi-target ping",
+		"actor_role":   "human",
+	}); rec.Code != http.StatusCreated {
+		t.Fatalf("multi-target mention expected 201, got %d (%s)", rec.Code, rec.Body.String())
+	} else if !bytes.Contains(rec.Body.Bytes(), []byte(`"targets":["backend","human"]`)) {
+		t.Fatalf("expected deduplicated targets, got %s", rec.Body.String())
+	}
 }

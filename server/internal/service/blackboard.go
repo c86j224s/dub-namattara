@@ -63,8 +63,13 @@ func (s *Service) CreateBlackboardPost(ctx context.Context, in CreateBlackboardP
 		return domain.BlackboardPost{}, err
 	}
 
+	previewSource := post.Content
+	if post.Title != "" {
+		previewSource = post.Title + " — " + post.Content
+	}
 	s.recordActivity(ctx, proj.ID, actor, "blackboard.posted", "blackboard_post", post.ID, false,
-		fmt.Sprintf("Blackboard post by @%s", post.AuthorSlug), map[string]any{"pinned": post.Pinned, "title": post.Title})
+		fmt.Sprintf("Blackboard post by @%s: %s", post.AuthorSlug, previewText(previewSource, 120)),
+		map[string]any{"pinned": post.Pinned, "title": post.Title})
 	_ = s.createMentionsFromText(ctx, proj.ID, actor, "blackboard", post.ID, post.Title+"\n"+post.Content)
 	return post, nil
 }

@@ -67,9 +67,18 @@ class ActivityView extends ConsumerWidget {
                       ),
                       title: Row(
                         children: [
-                          Text(ev.summary, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-                          const SizedBox(width: 8),
-                          if (ev.crossDomain) const StatusBadge(label: 'CROSS-DOMAIN', color: Color(0xFFF59E0B)),
+                          Expanded(
+                            child: Text(
+                              ev.summary,
+                              maxLines: 3,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                          if (ev.crossDomain) ...[
+                            const SizedBox(width: 8),
+                            const StatusBadge(label: 'CROSS-DOMAIN', color: Color(0xFFF59E0B)),
+                          ],
                         ],
                       ),
                       subtitle: Padding(

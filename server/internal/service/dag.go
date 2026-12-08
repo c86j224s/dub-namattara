@@ -524,7 +524,8 @@ func (s *Service) AddWorkLog(ctx context.Context, in AddWorkLogInput) (domain.Wo
 	}
 	crossDomain := node.OwnerRoleID != "" && actor.RoleID != "" && node.OwnerRoleID != actor.RoleID
 	s.recordActivity(ctx, proj.ID, actor, "work_log.added", "work_log", wl.ID, crossDomain,
-		fmt.Sprintf("WorkLog (%s) on %q", wl.Kind, node.Title), map[string]any{"dag_node_id": node.ID})
+		fmt.Sprintf("WorkLog (%s) on %q: %s", wl.Kind, node.Title, previewText(wl.Content, 120)),
+		map[string]any{"dag_node_id": node.ID})
 	_ = s.createMentionsFromText(ctx, proj.ID, actor, "work_log", wl.ID, wl.Content)
 	return wl, nil
 }

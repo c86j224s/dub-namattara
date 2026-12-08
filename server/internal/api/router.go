@@ -604,28 +604,58 @@ func (h *Handler) sendMention(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		TargetRole string `json:"target_role"`
-		Message    string `json:"message"`
-		SourceType string `json:"source_type"`
-		SourceID   string `json:"source_id"`
-		ActorRole  string `json:"actor_role"`
+		TargetRole  string   `json:"target_role"`
+		TargetRoles []string `json:"target_roles"`
+		Message     string   `json:"message"`
+		SourceType  string   `json:"source_type"`
+		SourceID    string   `json:"source_id"`
+		ActorRole   string   `json:"actor_role"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, fmt.Errorf("%w: %v", domain.ErrInvalidInput, err))
 		return
 	}
-	if err := h.svc.SendMention(r.Context(), service.SendMentionInput{
-		ProjectID:   proj.ID,
-		TargetRole:  body.TargetRole,
-		Message:     body.Message,
-		SourceType:  body.SourceType,
-		SourceID:    body.SourceID,
-		ActorRoleID: h.actorRoleID(r, proj.ID, body.ActorRole),
-	}); err != nil {
-		writeError(w, err)
-		return
+
+	rawTargets := body.TargetRoles
+	if len(rawTargets) == 0 && strings.TrimSpace(body.TargetRole) != "" {
+		rawTargets = []string{body.TargetRole}
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"sent": true})
+	seen := make(map[string]struct{}, len(rawTargets))
+	targets := make([]string, 0, len(rawTargets))
+	hasAll := false
+	for _, t := range rawTargets {
+		clean := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(t), "@"))
+		if clean == "" {
+			continue
+		}
+		if clean == "all" {
+			hasAll = true
+			break
+		}
+		if _, ok := seen[clean]; !ok {
+			seen[clean] = struct{}{}
+			targets = append(targets, clean)
+		}
+	}
+	if hasAll || len(targets) == 0 {
+		targets = []string{"all"}
+	}
+
+	actorRoleID := h.actorRoleID(r, proj.ID, body.ActorRole)
+	for _, target := range targets {
+		if err := h.svc.SendMention(r.Context(), service.SendMentionInput{
+			ProjectID:   proj.ID,
+			TargetRole:  target,
+			Message:     body.Message,
+			SourceType:  body.SourceType,
+			SourceID:    body.SourceID,
+			ActorRoleID: actorRoleID,
+		}); err != nil {
+			writeError(w, err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"sent": true, "targets": targets})
 }
 
 func (h *Handler) updateMention(w http.ResponseWriter, r *http.Request) {

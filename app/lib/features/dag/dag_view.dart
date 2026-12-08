@@ -283,35 +283,45 @@ class _DagGraphCanvas extends StatelessWidget {
                 top: positions[n.id]?.dy ?? 40,
                 child: GestureDetector(
                   onTap: () => onSelect(n.id),
-                  child: Container(
-                    width: 220,
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: AppTheme.card,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: n.id == selectedId ? AppTheme.accent : AppTheme.dagStatusColor(n.status).withValues(alpha: 0.7),
-                        width: n.id == selectedId ? 2.5 : 1.3,
+                  child: _AnimatedDashedBorder(
+                    active: n.status == 'in_progress',
+                    color: n.id == selectedId ? AppTheme.accent : AppTheme.dagStatusColor(n.status),
+                    selected: n.id == selectedId,
+                    borderRadius: 10,
+                    child: Container(
+                      width: 220,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: n.status == 'in_progress'
+                            ? AppTheme.dagStatusColor('in_progress').withValues(alpha: 0.08)
+                            : AppTheme.card,
+                        borderRadius: BorderRadius.circular(10),
+                        border: n.status == 'in_progress'
+                            ? null
+                            : Border.all(
+                                color: n.id == selectedId ? AppTheme.accent : AppTheme.dagStatusColor(n.status).withValues(alpha: 0.7),
+                                width: n.id == selectedId ? 2.5 : 1.3,
+                              ),
                       ),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            StatusBadge(label: n.kind.toUpperCase(), color: n.kind == 'goal' ? AppTheme.accent : const Color(0xFF94A3B8)),
-                            const Spacer(),
-                            StatusBadge(label: n.status, color: AppTheme.dagStatusColor(n.status)),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                        Text(n.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                        const SizedBox(height: 6),
-                        Text(
-                          '@${n.ownerRoleSlug.isEmpty ? "unassigned" : n.ownerRoleSlug}',
-                          style: const TextStyle(fontSize: 11, color: Colors.white54),
-                        ),
-                      ],
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              StatusBadge(label: n.kind.toUpperCase(), color: n.kind == 'goal' ? AppTheme.accent : const Color(0xFF94A3B8)),
+                              const Spacer(),
+                              StatusBadge(label: n.status, color: AppTheme.dagStatusColor(n.status)),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Text(n.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                          const SizedBox(height: 6),
+                          Text(
+                            '@${n.ownerRoleSlug.isEmpty ? "unassigned" : n.ownerRoleSlug}',
+                            style: const TextStyle(fontSize: 11, color: Colors.white54),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -416,21 +426,34 @@ class _DagKanbanBoard extends StatelessWidget {
                   child: ListView(
                     children: [
                       for (final n in nodes.where((x) => x.status == col))
-                        Card(
-                          color: n.id == selectedId ? AppTheme.accent.withValues(alpha: 0.2) : AppTheme.card,
-                          margin: const EdgeInsets.only(bottom: 8),
-                          child: InkWell(
-                            onTap: () => onSelect(n.id),
-                            child: Padding(
-                              padding: const EdgeInsets.all(10),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(n.title, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                                  const SizedBox(height: 4),
-                                  Text('${n.kind} · @${n.ownerRoleSlug.isEmpty ? "none" : n.ownerRoleSlug}',
-                                      style: const TextStyle(fontSize: 11, color: Colors.white54)),
-                                ],
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: _AnimatedDashedBorder(
+                            active: n.status == 'in_progress',
+                            color: n.id == selectedId ? AppTheme.accent : AppTheme.dagStatusColor(n.status),
+                            selected: n.id == selectedId,
+                            borderRadius: 12,
+                            child: Card(
+                              color: n.id == selectedId ? AppTheme.accent.withValues(alpha: 0.2) : AppTheme.card,
+                              margin: EdgeInsets.zero,
+                              shape: n.status == 'in_progress'
+                                  ? RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide.none)
+                                  : null,
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(12),
+                                onTap: () => onSelect(n.id),
+                                child: Padding(
+                                  padding: const EdgeInsets.all(10),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(n.title, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                                      const SizedBox(height: 4),
+                                      Text('${n.kind} · @${n.ownerRoleSlug.isEmpty ? "none" : n.ownerRoleSlug}',
+                                          style: const TextStyle(fontSize: 11, color: Colors.white54)),
+                                    ],
+                                  ),
+                                ),
                               ),
                             ),
                           ),
@@ -607,4 +630,137 @@ class _DagDetailDrawer extends ConsumerWidget {
       ),
     );
   }
+}
+
+class _AnimatedDashedBorder extends StatefulWidget {
+  final bool active;
+  final Color color;
+  final bool selected;
+  final double borderRadius;
+  final Widget child;
+
+  const _AnimatedDashedBorder({
+    required this.active,
+    required this.color,
+    required this.selected,
+    required this.borderRadius,
+    required this.child,
+  });
+
+  @override
+  State<_AnimatedDashedBorder> createState() => _AnimatedDashedBorderState();
+}
+
+class _AnimatedDashedBorderState extends State<_AnimatedDashedBorder> with SingleTickerProviderStateMixin {
+  AnimationController? _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.active) {
+      _controller = AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 1400),
+      )..repeat();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _AnimatedDashedBorder oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active && _controller == null) {
+      _controller = AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 1400),
+      )..repeat();
+    } else if (!widget.active && _controller != null) {
+      _controller!.dispose();
+      _controller = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.active || _controller == null) {
+      return widget.child;
+    }
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(widget.borderRadius),
+        boxShadow: [
+          BoxShadow(
+            color: widget.color.withValues(alpha: widget.selected ? 0.28 : 0.14),
+            blurRadius: widget.selected ? 12 : 8,
+            spreadRadius: 1,
+          ),
+        ],
+      ),
+      child: CustomPaint(
+        foregroundPainter: _DashedRRectPainter(
+          animation: _controller!,
+          color: widget.color,
+          strokeWidth: widget.selected ? 2.6 : 2.1,
+          borderRadius: widget.borderRadius,
+        ),
+        child: widget.child,
+      ),
+    );
+  }
+}
+
+class _DashedRRectPainter extends CustomPainter {
+  final Animation<double> animation;
+  final Color color;
+  final double strokeWidth;
+  final double borderRadius;
+
+  _DashedRRectPainter({
+    required this.animation,
+    required this.color,
+    required this.strokeWidth,
+    required this.borderRadius,
+  }) : super(repaint: animation);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const dashLen = 8.0;
+    const gapLen = 5.0;
+    const period = dashLen + gapLen;
+
+    final rect = Offset.zero & size;
+    final rrect = RRect.fromRectAndRadius(
+      rect.deflate(strokeWidth / 2),
+      Radius.circular(borderRadius),
+    );
+    final path = Path()..addRRect(rrect);
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = strokeWidth
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round;
+
+    final shift = animation.value * period;
+    for (final metric in path.computeMetrics()) {
+      final total = metric.length;
+      double dist = -period + shift;
+      while (dist < total) {
+        final start = math.max(0.0, dist);
+        final end = math.min(total, dist + dashLen);
+        if (end > start) {
+          canvas.drawPath(metric.extractPath(start, end), paint);
+        }
+        dist += period;
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _DashedRRectPainter oldDelegate) =>
+      oldDelegate.color != color || oldDelegate.strokeWidth != strokeWidth || oldDelegate.borderRadius != borderRadius;
 }
