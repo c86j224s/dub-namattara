@@ -32,74 +32,103 @@ class _KnowledgeViewState extends ConsumerState<KnowledgeView> {
     final filter = ref.watch(knowledgeFilterProvider);
     final kgAsync = ref.watch(knowledgeProvider);
     final roles = ref.watch(rolesProvider).asData?.value ?? [];
+    final kgData = kgAsync.asData?.value;
 
     return Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 14, 20, 12),
-          child: Wrap(
-            spacing: 10,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              const Text('Knowledge & Memory Graph', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
-              const SizedBox(width: 12),
-              SizedBox(
-                width: 220,
-                child: TextField(
-                  controller: _searchCtrl,
-                  decoration: InputDecoration(
-                    hintText: 'FTS5 search...',
-                    prefixIcon: const Icon(Icons.search, size: 18),
-                    suffixIcon: _searchCtrl.text.isEmpty
-                        ? null
-                        : IconButton(
-                            icon: const Icon(Icons.clear, size: 16),
-                            onPressed: () {
-                              _searchCtrl.clear();
-                              ref.read(knowledgeFilterProvider.notifier).update(filter.copyWith(query: ''));
-                            },
-                          ),
-                  ),
-                  onSubmitted: (v) => ref.read(knowledgeFilterProvider.notifier).update(filter.copyWith(query: v.trim())),
+        ViewHeader(
+          icon: Icons.psychology,
+          iconColor: AppTheme.gold,
+          title: 'Knowledge & Memory Graph',
+          subtitle: 'FTS5 indexed project specs, ADRs, and per-role persistent memory',
+          metrics: [
+            if (kgData != null) ...[
+              MetricPill(label: 'nodes', value: '${kgData.nodes.length}', color: AppTheme.gold),
+              MetricPill(label: 'edges', value: '${kgData.edges.length}', color: AppTheme.accent),
+            ],
+          ],
+          actions: [
+            SizedBox(
+              width: 210,
+              child: TextField(
+                controller: _searchCtrl,
+                decoration: InputDecoration(
+                  hintText: 'FTS5 search...',
+                  isDense: true,
+                  prefixIcon: const Icon(Icons.search, size: 17),
+                  suffixIcon: _searchCtrl.text.isEmpty
+                      ? null
+                      : IconButton(
+                          icon: const Icon(Icons.clear, size: 15),
+                          onPressed: () {
+                            _searchCtrl.clear();
+                            ref.read(knowledgeFilterProvider.notifier).update(filter.copyWith(query: ''));
+                          },
+                        ),
+                ),
+                onSubmitted: (v) => ref.read(knowledgeFilterProvider.notifier).update(filter.copyWith(query: v.trim())),
+              ),
+            ),
+            Container(
+              height: 36,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              decoration: BoxDecoration(
+                color: AppTheme.bg,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AppTheme.borderBright),
+              ),
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<String>(
+                  value: filter.scope,
+                  dropdownColor: AppTheme.surfaceElevated,
+                  style: const TextStyle(fontSize: 12.5, color: Colors.white),
+                  items: const [
+                    DropdownMenuItem(value: '', child: Text('Scope: All')),
+                    DropdownMenuItem(value: 'project', child: Text('Project')),
+                    DropdownMenuItem(value: 'role', child: Text('Role Memory')),
+                  ],
+                  onChanged: (v) => ref.read(knowledgeFilterProvider.notifier).update(filter.copyWith(scope: v ?? '')),
                 ),
               ),
-              DropdownButton<String>(
-                value: filter.scope,
-                items: const [
-                  DropdownMenuItem(value: '', child: Text('Scope: All')),
-                  DropdownMenuItem(value: 'project', child: Text('Project')),
-                  DropdownMenuItem(value: 'role', child: Text('Role Memory')),
-                ],
-                onChanged: (v) => ref.read(knowledgeFilterProvider.notifier).update(filter.copyWith(scope: v ?? '')),
+            ),
+            Container(
+              height: 36,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              decoration: BoxDecoration(
+                color: AppTheme.bg,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AppTheme.borderBright),
               ),
-              DropdownButton<String>(
-                value: filter.status,
-                items: const [
-                  DropdownMenuItem(value: '', child: Text('Status: All')),
-                  DropdownMenuItem(value: 'active', child: Text('Active')),
-                  DropdownMenuItem(value: 'stale', child: Text('Stale')),
-                  DropdownMenuItem(value: 'superseded', child: Text('Superseded')),
-                ],
-                onChanged: (v) => ref.read(knowledgeFilterProvider.notifier).update(filter.copyWith(status: v ?? '')),
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<String>(
+                  value: filter.status,
+                  dropdownColor: AppTheme.surfaceElevated,
+                  style: const TextStyle(fontSize: 12.5, color: Colors.white),
+                  items: const [
+                    DropdownMenuItem(value: '', child: Text('Status: All')),
+                    DropdownMenuItem(value: 'active', child: Text('Active')),
+                    DropdownMenuItem(value: 'stale', child: Text('Stale')),
+                    DropdownMenuItem(value: 'superseded', child: Text('Superseded')),
+                  ],
+                  onChanged: (v) => ref.read(knowledgeFilterProvider.notifier).update(filter.copyWith(status: v ?? '')),
+                ),
               ),
-              SegmentedButton<bool>(
-                segments: const [
-                  ButtonSegment(value: true, icon: Icon(Icons.hub, size: 16), label: Text('Graph')),
-                  ButtonSegment(value: false, icon: Icon(Icons.list, size: 16), label: Text('List')),
-                ],
-                selected: {_graphMode},
-                onSelectionChanged: (s) => setState(() => _graphMode = s.first),
-              ),
-              FilledButton.icon(
-                onPressed: () => _showKnowledgeDialog(context, projectId, roles),
-                icon: const Icon(Icons.add, size: 16),
-                label: const Text('Add Knowledge'),
-              ),
-            ],
-          ),
+            ),
+            SegmentedButton<bool>(
+              segments: const [
+                ButtonSegment(value: true, icon: Icon(Icons.hub, size: 15), label: Text('Graph')),
+                ButtonSegment(value: false, icon: Icon(Icons.list, size: 15), label: Text('List')),
+              ],
+              selected: {_graphMode},
+              onSelectionChanged: (s) => setState(() => _graphMode = s.first),
+            ),
+            FilledButton.icon(
+              onPressed: () => _showKnowledgeDialog(context, projectId, roles),
+              icon: const Icon(Icons.add, size: 16),
+              label: const Text('Add Knowledge'),
+            ),
+          ],
         ),
-        const Divider(height: 1),
         Expanded(
           child: kgAsync.when(
             loading: () => const Center(child: CircularProgressIndicator()),
@@ -333,53 +362,113 @@ class _KnowledgeGraphCanvas extends StatelessWidget {
       child: SizedBox(
         width: width,
         height: height,
-        child: Stack(
-          children: [
-            CustomPaint(
-              size: Size(width, height),
-              painter: _KnowledgeEdgePainter(edges: data.edges, positions: positions),
-            ),
-            for (final n in data.nodes)
-              Positioned(
-                left: positions[n.id]!.dx,
-                top: positions[n.id]!.dy,
-                child: GestureDetector(
-                  onTap: () => onSelect(n.id),
-                  child: Opacity(
-                    opacity: n.status == 'superseded' ? 0.55 : 1.0,
-                    child: Container(
-                      width: 210,
-                      padding: const EdgeInsets.all(11),
-                      decoration: BoxDecoration(
-                        color: AppTheme.card,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: n.id == selectedId ? AppTheme.accent : AppTheme.knowledgeStatusColor(n.status),
-                          width: n.id == selectedId ? 2.5 : 1.3,
-                        ),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              StatusBadge(label: n.kind, color: n.scope == 'project' ? const Color(0xFF38BDF8) : const Color(0xFFA855F7)),
-                              const Spacer(),
-                              StatusBadge(label: n.status, color: AppTheme.knowledgeStatusColor(n.status)),
-                            ],
+        child: DotGridBackground(
+          dotColor: Colors.white.withValues(alpha: 0.045),
+          child: Stack(
+            children: [
+              CustomPaint(
+                size: Size(width, height),
+                painter: _KnowledgeEdgePainter(edges: data.edges, positions: positions),
+              ),
+              for (final n in data.nodes)
+                Positioned(
+                  left: positions[n.id]!.dx,
+                  top: positions[n.id]!.dy,
+                  child: GestureDetector(
+                    onTap: () => onSelect(n.id),
+                    child: Opacity(
+                      opacity: n.status == 'superseded' ? 0.55 : 1.0,
+                      child: Container(
+                        width: 222,
+                        decoration: BoxDecoration(
+                          gradient: const LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: [Color(0xFF161F33), AppTheme.surfaceElevated],
                           ),
-                          const SizedBox(height: 6),
-                          Text(n.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                          const SizedBox(height: 4),
-                          Text('rev ${n.revision} · @${n.ownerRoleSlug.isEmpty ? "project" : n.ownerRoleSlug}',
-                              style: const TextStyle(fontSize: 11, color: Colors.white54)),
-                        ],
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: n.id == selectedId
+                                ? AppTheme.gold
+                                : AppTheme.knowledgeStatusColor(n.status).withValues(alpha: 0.7),
+                            width: n.id == selectedId ? 2.2 : 1.2,
+                          ),
+                          boxShadow: [
+                            if (n.id == selectedId)
+                              BoxShadow(
+                                color: AppTheme.gold.withValues(alpha: 0.22),
+                                blurRadius: 16,
+                              ),
+                          ],
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Container(
+                              height: 3,
+                              decoration: BoxDecoration(
+                                color: n.scope == 'project' ? AppTheme.cyan : const Color(0xFFA855F7),
+                                borderRadius: const BorderRadius.vertical(top: Radius.circular(14)),
+                              ),
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.all(11),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      StatusBadge(
+                                        label: n.kind,
+                                        color: n.scope == 'project' ? AppTheme.cyan : const Color(0xFFA855F7),
+                                      ),
+                                      const Spacer(),
+                                      StatusBadge(label: n.status, color: AppTheme.knowledgeStatusColor(n.status)),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 7),
+                                  Text(
+                                    n.title,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13, height: 1.25),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Row(
+                                    children: [
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                        decoration: BoxDecoration(
+                                          color: AppTheme.bg,
+                                          borderRadius: BorderRadius.circular(4),
+                                          border: Border.all(color: AppTheme.border),
+                                        ),
+                                        child: Text(
+                                          'v${n.revision}',
+                                          style: AppTheme.monoStyle.copyWith(fontSize: 10, color: AppTheme.gold),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Expanded(
+                                        child: Text(
+                                          '@${n.ownerRoleSlug.isEmpty ? "project" : n.ownerRoleSlug}',
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(fontSize: 11, color: Colors.white54),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -393,15 +482,24 @@ class _KnowledgeEdgePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    final glowPaint = Paint()
+      ..color = AppTheme.accent.withValues(alpha: 0.16)
+      ..strokeWidth = 5.0
+      ..style = PaintingStyle.stroke;
+
     final paint = Paint()
-      ..color = const Color(0xFF6366F1).withValues(alpha: 0.45)
-      ..strokeWidth = 1.5;
+      ..color = AppTheme.accent.withValues(alpha: 0.58)
+      ..strokeWidth = 1.6
+      ..style = PaintingStyle.stroke;
 
     for (final e in edges) {
       final a = positions[e.fromId];
       final b = positions[e.toId];
       if (a == null || b == null) continue;
-      canvas.drawLine(a + const Offset(105, 48), b + const Offset(105, 48), paint);
+      final p1 = a + const Offset(111, 52);
+      final p2 = b + const Offset(111, 52);
+      canvas.drawLine(p1, p2, glowPaint);
+      canvas.drawLine(p1, p2, paint);
     }
   }
 

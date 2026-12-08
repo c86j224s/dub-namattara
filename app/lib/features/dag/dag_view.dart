@@ -37,68 +37,73 @@ class _DagViewState extends ConsumerState<DagView> {
     }
     final dagAsync = ref.watch(dagProvider);
     final roles = ref.watch(rolesProvider).asData?.value ?? [];
+    final allNodes = dagAsync.asData?.value.nodes ?? const <DAGNode>[];
+    final inProgressCount = allNodes.where((n) => n.status == 'in_progress').length;
+    final readyCount = allNodes.where((n) => n.status == 'ready').length;
+    final blockedCount = allNodes.where((n) => n.status == 'blocked').length;
+    final doneCount = allNodes.where((n) => n.status == 'done').length;
 
     return Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 14, 20, 12),
-          child: Row(
-            children: [
-              const Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Execution DAG', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
-                  Text('Goals, tasks, dependency cycles & work logs', style: TextStyle(fontSize: 12, color: Colors.white60)),
-                ],
-              ),
-              const Spacer(),
-              SegmentedButton<bool>(
-                segments: const [
-                  ButtonSegment(value: true, icon: Icon(Icons.account_tree, size: 16), label: Text('Graph')),
-                  ButtonSegment(value: false, icon: Icon(Icons.view_column, size: 16), label: Text('Kanban')),
-                ],
-                selected: {_graphMode},
-                onSelectionChanged: (v) => setState(() => _graphMode = v.first),
-              ),
-              if (_graphMode && (dagAsync.asData?.value.nodes.any((n) => n.kind == 'goal') ?? false)) ...[
-                const SizedBox(width: 8),
-                Builder(builder: (context) {
-                  final goals = dagAsync.asData!.value.nodes.where((n) => n.kind == 'goal').toList();
-                  final anyCollapsed = goals.any(_isGoalCollapsed);
-                  return OutlinedButton.icon(
-                    onPressed: () {
-                      setState(() {
-                        for (final g in goals) {
-                          _collapsedOverrides[g.id] = anyCollapsed ? false : (g.status == 'done' || g.status == 'cancelled');
-                        }
-                      });
-                    },
-                    icon: Icon(anyCollapsed ? Icons.unfold_more : Icons.unfold_less, size: 16),
-                    label: Text(anyCollapsed ? 'Expand All' : 'Collapse Done'),
-                  );
-                }),
+        ViewHeader(
+          icon: Icons.account_tree,
+          iconColor: AppTheme.accent,
+          title: 'Execution DAG',
+          subtitle: 'Goals, tasks, dependency cycles & work logs',
+          metrics: [
+            MetricPill(
+              label: 'active',
+              value: '$inProgressCount',
+              color: AppTheme.amber,
+              pulse: inProgressCount > 0,
+            ),
+            MetricPill(label: 'ready', value: '$readyCount', color: const Color(0xFF38BDF8)),
+            if (blockedCount > 0)
+              MetricPill(label: 'blocked', value: '$blockedCount', color: AppTheme.rose),
+            MetricPill(label: 'done', value: '$doneCount', color: AppTheme.emerald),
+          ],
+          actions: [
+            SegmentedButton<bool>(
+              segments: const [
+                ButtonSegment(value: true, icon: Icon(Icons.account_tree, size: 15), label: Text('Graph')),
+                ButtonSegment(value: false, icon: Icon(Icons.view_column, size: 15), label: Text('Kanban')),
               ],
-              const SizedBox(width: 10),
-              OutlinedButton.icon(
-                onPressed: () {
-                  final data = dagAsync.asData?.value;
-                  if (data != null && data.nodes.length >= 2) {
-                    _showEdgeDialog(context, projectId, data.nodes);
-                  }
-                },
-                icon: const Icon(Icons.timeline, size: 16),
-                label: const Text('Add Edge'),
-              ),
-              const SizedBox(width: 8),
-              FilledButton.icon(
-                onPressed: () => _showNodeDialog(context, projectId, roles),
-                icon: const Icon(Icons.add, size: 16),
-                label: const Text('New Goal/Task'),
-              ),
-            ],
-          ),
+              selected: {_graphMode},
+              onSelectionChanged: (v) => setState(() => _graphMode = v.first),
+            ),
+            if (_graphMode && allNodes.any((n) => n.kind == 'goal'))
+              Builder(builder: (context) {
+                final goals = allNodes.where((n) => n.kind == 'goal').toList();
+                final anyCollapsed = goals.any(_isGoalCollapsed);
+                return OutlinedButton.icon(
+                  onPressed: () {
+                    setState(() {
+                      for (final g in goals) {
+                        _collapsedOverrides[g.id] = anyCollapsed ? false : (g.status == 'done' || g.status == 'cancelled');
+                      }
+                    });
+                  },
+                  icon: Icon(anyCollapsed ? Icons.unfold_more : Icons.unfold_less, size: 15),
+                  label: Text(anyCollapsed ? 'Expand All' : 'Collapse Done'),
+                );
+              }),
+            OutlinedButton.icon(
+              onPressed: () {
+                final data = dagAsync.asData?.value;
+                if (data != null && data.nodes.length >= 2) {
+                  _showEdgeDialog(context, projectId, data.nodes);
+                }
+              },
+              icon: const Icon(Icons.timeline, size: 15),
+              label: const Text('Add Edge'),
+            ),
+            FilledButton.icon(
+              onPressed: () => _showNodeDialog(context, projectId, roles),
+              icon: const Icon(Icons.add, size: 16),
+              label: const Text('New Goal/Task'),
+            ),
+          ],
         ),
-        const Divider(height: 1),
         Expanded(
           child: dagAsync.when(
             loading: () => const Center(child: CircularProgressIndicator()),
@@ -568,74 +573,119 @@ class _LaneGraphCanvas extends StatelessWidget {
       child: SizedBox(
         width: width,
         height: height,
-        child: Stack(
-          children: [
-            CustomPaint(
-              size: Size(width, height),
-              painter: _LaneEdgePainter(
-                edges: edges,
-                positions: positions,
-                cardW: _cardW,
-                cardH: _cardH,
+        child: DotGridBackground(
+          dotColor: Colors.white.withValues(alpha: 0.04),
+          child: Stack(
+            children: [
+              CustomPaint(
+                size: Size(width, height),
+                painter: _LaneEdgePainter(
+                  edges: edges,
+                  positions: positions,
+                  cardW: _cardW,
+                  cardH: _cardH,
+                ),
               ),
-            ),
-            for (final n in tasks)
-              Positioned(
-                left: positions[n.id]?.dx ?? _pad,
-                top: positions[n.id]?.dy ?? _pad,
-                child: GestureDetector(
-                  onTap: () => onSelect(n.id),
-                  child: _AnimatedDashedBorder(
-                    active: n.status == 'in_progress',
-                    color: n.id == selectedId ? AppTheme.accent : AppTheme.dagStatusColor(n.status),
-                    selected: n.id == selectedId,
-                    borderRadius: 10,
-                    child: Container(
-                      width: _cardW,
-                      height: _cardH,
-                      padding: const EdgeInsets.all(11),
-                      decoration: BoxDecoration(
-                        color: n.status == 'in_progress'
-                            ? AppTheme.dagStatusColor('in_progress').withValues(alpha: 0.08)
-                            : AppTheme.card,
-                        borderRadius: BorderRadius.circular(10),
-                        border: n.status == 'in_progress'
-                            ? null
-                            : Border.all(
-                                color: n.id == selectedId ? AppTheme.accent : AppTheme.dagStatusColor(n.status).withValues(alpha: 0.7),
-                                width: n.id == selectedId ? 2.5 : 1.3,
+              for (final n in tasks)
+                Positioned(
+                  left: positions[n.id]?.dx ?? _pad,
+                  top: positions[n.id]?.dy ?? _pad,
+                  child: GestureDetector(
+                    onTap: () => onSelect(n.id),
+                    child: _AnimatedDashedBorder(
+                      active: n.status == 'in_progress',
+                      color: n.id == selectedId ? AppTheme.accent : AppTheme.dagStatusColor(n.status),
+                      selected: n.id == selectedId,
+                      borderRadius: 12,
+                      child: Container(
+                        width: _cardW,
+                        height: _cardH,
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: n.status == 'in_progress'
+                                ? [
+                                    AppTheme.amber.withValues(alpha: 0.13),
+                                    AppTheme.surfaceElevated,
+                                  ]
+                                : const [
+                                    Color(0xFF161F33),
+                                    AppTheme.surfaceElevated,
+                                  ],
+                          ),
+                          borderRadius: BorderRadius.circular(12),
+                          border: n.status == 'in_progress'
+                              ? null
+                              : Border.all(
+                                  color: n.id == selectedId
+                                      ? AppTheme.accent
+                                      : AppTheme.dagStatusColor(n.status).withValues(alpha: 0.65),
+                                  width: n.id == selectedId ? 2.4 : 1.2,
+                                ),
+                          boxShadow: [
+                            if (n.id == selectedId)
+                              BoxShadow(
+                                color: AppTheme.accent.withValues(alpha: 0.25),
+                                blurRadius: 16,
                               ),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              StatusBadge(label: n.kind.toUpperCase(), color: const Color(0xFF94A3B8)),
-                              const Spacer(),
-                              StatusBadge(label: n.status, color: AppTheme.dagStatusColor(n.status)),
-                            ],
-                          ),
-                          const SizedBox(height: 7),
-                          Expanded(
-                            child: Text(
-                              n.title,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13, height: 1.2),
+                          ],
+                        ),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 4,
+                              decoration: BoxDecoration(
+                                color: AppTheme.dagStatusColor(n.status),
+                                borderRadius: const BorderRadius.horizontal(left: Radius.circular(12)),
+                              ),
                             ),
-                          ),
-                          Text(
-                            '@${n.ownerRoleSlug.isEmpty ? "unassigned" : n.ownerRoleSlug}',
-                            style: const TextStyle(fontSize: 11, color: Colors.white54),
-                          ),
-                        ],
+                            Expanded(
+                              child: Padding(
+                                padding: const EdgeInsets.fromLTRB(10, 9, 10, 9),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        StatusBadge(label: n.kind.toUpperCase(), color: const Color(0xFF94A3B8)),
+                                        const Spacer(),
+                                        StatusBadge(label: n.status, color: AppTheme.dagStatusColor(n.status)),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Expanded(
+                                      child: Text(
+                                        n.title,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5, height: 1.22),
+                                      ),
+                                    ),
+                                    Row(
+                                      children: [
+                                        if (n.ownerRoleSlug.isNotEmpty) ...[
+                                          RoleAvatar(slug: n.ownerRoleSlug, size: 16),
+                                          const SizedBox(width: 5),
+                                        ],
+                                        Text(
+                                          '@${n.ownerRoleSlug.isEmpty ? "unassigned" : n.ownerRoleSlug}',
+                                          style: const TextStyle(fontSize: 11, color: Colors.white60),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -688,9 +738,14 @@ class _LaneEdgePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    final glowPaint = Paint()
+      ..color = AppTheme.accent.withValues(alpha: 0.18)
+      ..strokeWidth = 5.0
+      ..style = PaintingStyle.stroke;
+
     final paint = Paint()
-      ..color = Colors.white38
-      ..strokeWidth = 1.7
+      ..color = AppTheme.cyan.withValues(alpha: 0.55)
+      ..strokeWidth = 1.8
       ..style = PaintingStyle.stroke;
 
     for (final e in edges) {
@@ -708,6 +763,7 @@ class _LaneEdgePainter extends CustomPainter {
       final path = Path()
         ..moveTo(p1.dx, p1.dy)
         ..cubicTo(p1.dx + dx, p1.dy, p2.dx - dx, p2.dy, p2.dx, p2.dy);
+      canvas.drawPath(path, glowPaint);
       canvas.drawPath(path, paint);
 
       final angle = math.atan2(p2.dy - p1.dy, p2.dx - p1.dx);
@@ -744,70 +800,97 @@ class _DagKanbanBoard extends StatelessWidget {
       padding: const EdgeInsets.all(16),
       children: [
         for (final col in columns)
-          Container(
-            width: 260,
-            margin: const EdgeInsets.only(right: 12),
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: AppTheme.surface,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: AppTheme.border),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                StatusBadge(label: col.toUpperCase(), color: AppTheme.dagStatusColor(col)),
-                const SizedBox(height: 10),
-                Expanded(
-                  child: ListView(
-                    children: [
-                      for (final n in nodes.where((x) => x.status == col))
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: _AnimatedDashedBorder(
-                            active: n.status == 'in_progress',
-                            color: n.id == selectedId ? AppTheme.accent : AppTheme.dagStatusColor(n.status),
-                            selected: n.id == selectedId,
-                            borderRadius: 12,
-                            child: Card(
-                              color: n.id == selectedId ? AppTheme.accent.withValues(alpha: 0.2) : AppTheme.card,
-                              margin: EdgeInsets.zero,
-                              shape: n.status == 'in_progress'
-                                  ? RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide.none)
-                                  : null,
-                              child: InkWell(
-                                borderRadius: BorderRadius.circular(12),
-                                onTap: () => onSelect(n.id),
-                                child: Padding(
-                                  padding: const EdgeInsets.all(10),
+          Builder(
+            builder: (context) {
+              final colColor = AppTheme.dagStatusColor(col);
+              final colNodes = nodes.where((x) => x.status == col).toList();
+              return Container(
+                width: 266,
+                margin: const EdgeInsets.only(right: 12),
+                decoration: BoxDecoration(
+                  color: AppTheme.surfaceElevated,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: AppTheme.border),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Container(
+                      height: 3,
+                      decoration: BoxDecoration(
+                        color: colColor,
+                        borderRadius: const BorderRadius.vertical(top: Radius.circular(14)),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+                      child: Row(
+                        children: [
+                          StatusBadge(label: col.toUpperCase(), color: colColor, dot: true),
+                          const Spacer(),
+                          Text(
+                            '${colNodes.length}',
+                            style: AppTheme.monoStyle.copyWith(fontSize: 11, color: Colors.white54),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Divider(),
+                    Expanded(
+                      child: ListView(
+                        padding: const EdgeInsets.all(10),
+                        children: [
+                          for (final n in colNodes)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: _AnimatedDashedBorder(
+                                active: n.status == 'in_progress',
+                                color: n.id == selectedId ? AppTheme.accent : colColor,
+                                selected: n.id == selectedId,
+                                borderRadius: 12,
+                                child: HoverCard(
+                                  accentColor: colColor,
+                                  highlighted: n.id == selectedId,
+                                  borderRadius: 12,
+                                  padding: const EdgeInsets.all(11),
+                                  onTap: () => onSelect(n.id),
                                   child: Column(
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
                                       if (taskGoalTitles[n.id] != null) ...[
-                                        Text(
-                                          'GOAL: ${taskGoalTitles[n.id]}',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(fontSize: 10, color: AppTheme.accent, fontWeight: FontWeight.w600),
+                                        StatusBadge(
+                                          label: taskGoalTitles[n.id]!,
+                                          color: AppTheme.gold,
+                                          icon: Icons.flag_outlined,
                                         ),
-                                        const SizedBox(height: 3),
+                                        const SizedBox(height: 6),
                                       ],
                                       Text(n.title, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                                      const SizedBox(height: 4),
-                                      Text('${n.kind} · @${n.ownerRoleSlug.isEmpty ? "none" : n.ownerRoleSlug}',
-                                          style: const TextStyle(fontSize: 11, color: Colors.white54)),
+                                      const SizedBox(height: 6),
+                                      Row(
+                                        children: [
+                                          if (n.ownerRoleSlug.isNotEmpty) ...[
+                                            RoleAvatar(slug: n.ownerRoleSlug, size: 16),
+                                            const SizedBox(width: 5),
+                                          ],
+                                          Text(
+                                            '${n.kind} · @${n.ownerRoleSlug.isEmpty ? "none" : n.ownerRoleSlug}',
+                                            style: const TextStyle(fontSize: 11, color: Colors.white54),
+                                          ),
+                                        ],
+                                      ),
                                     ],
                                   ),
                                 ),
                               ),
                             ),
-                          ),
-                        ),
-                    ],
-                  ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
+              );
+            },
           ),
       ],
     );

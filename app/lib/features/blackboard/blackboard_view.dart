@@ -247,16 +247,42 @@ class _BlackboardViewState extends ConsumerState<BlackboardView> {
             flex: 3,
             child: Column(
               children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 14, 14, 12),
+                Container(
+                  padding: const EdgeInsets.fromLTRB(20, 14, 14, 14),
+                  decoration: const BoxDecoration(
+                    color: AppTheme.surface,
+                    border: Border(bottom: BorderSide(color: AppTheme.border)),
+                  ),
                   child: Row(
                     children: [
-                      const Expanded(
+                      Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: AppTheme.gold.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: AppTheme.gold.withValues(alpha: 0.4)),
+                        ),
+                        child: const Icon(Icons.dashboard_customize_outlined, size: 18, color: AppTheme.gold),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text('Shared Blackboard', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
-                            Text('Pinned rules, cross-agent announcements & threads', style: TextStyle(fontSize: 12, color: Colors.white60)),
+                            Row(
+                              children: [
+                                const Text('Shared Blackboard', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                                const SizedBox(width: 10),
+                                if ((postsAsync.asData?.value ?? const []).any((p) => p.pinned))
+                                  MetricPill(
+                                    label: 'pinned',
+                                    value: '${postsAsync.asData!.value.where((p) => p.pinned).length}',
+                                    color: AppTheme.gold,
+                                  ),
+                              ],
+                            ),
+                            const Text('Pinned rules, cross-agent announcements & threads', style: TextStyle(fontSize: 12, color: Colors.white54)),
                           ],
                         ),
                       ),
@@ -278,66 +304,70 @@ class _BlackboardViewState extends ConsumerState<BlackboardView> {
                     ],
                   ),
                 ),
-                const Divider(height: 1),
                 if (_composerExpanded)
                   Padding(
                     padding: const EdgeInsets.all(16),
-                    child: Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(14),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            TextField(
-                              controller: _titleCtrl,
-                              decoration: const InputDecoration(labelText: 'Title (optional)'),
-                            ),
-                            const SizedBox(height: 8),
-                            _MentionTextField(
-                              controller: _contentCtrl,
-                              candidates: candidates,
-                              maxLines: 3,
-                              showAbove: false,
-                              labelText: 'Post to project blackboard (@ to autocomplete, Cmd/Ctrl+Enter to post)',
-                              onSubmit: () => _submitBlackboardPost(projectId),
-                            ),
-                            const SizedBox(height: 8),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: Wrap(
-                                    spacing: 6,
-                                    runSpacing: 4,
-                                    children: [
-                                      for (final r in roles)
-                                        ActionChip(
-                                          label: Text('@${r.slug}', style: const TextStyle(fontSize: 11)),
-                                          onPressed: () {
-                                            _contentCtrl.text = '${_contentCtrl.text} @${r.slug} '.trimLeft();
-                                          },
-                                        ),
-                                    ],
-                                  ),
-                                ),
-                                Row(
+                    child: Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: AppTheme.surfaceElevated,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: AppTheme.borderBright),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          TextField(
+                            controller: _titleCtrl,
+                            decoration: const InputDecoration(labelText: 'Title (optional)'),
+                          ),
+                          const SizedBox(height: 8),
+                          _MentionTextField(
+                            controller: _contentCtrl,
+                            candidates: candidates,
+                            maxLines: 3,
+                            showAbove: false,
+                            labelText: 'Post to project blackboard (@ to autocomplete, Cmd/Ctrl+Enter to post)',
+                            onSubmit: () => _submitBlackboardPost(projectId),
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Wrap(
+                                  spacing: 6,
+                                  runSpacing: 4,
                                   children: [
-                                    Checkbox(
-                                      value: _pinned,
-                                      onChanged: (v) => setState(() => _pinned = v ?? false),
-                                    ),
-                                    const Text('Pin', style: TextStyle(fontSize: 12)),
-                                    const SizedBox(width: 8),
-                                    FilledButton.icon(
-                                      onPressed: () => _submitBlackboardPost(projectId),
-                                      icon: const Icon(Icons.send, size: 16),
-                                      label: const Text('Post'),
-                                    ),
+                                    for (final r in roles)
+                                      ActionChip(
+                                        visualDensity: VisualDensity.compact,
+                                        avatar: RoleAvatar(slug: r.slug, isHuman: r.isHuman, size: 18),
+                                        label: Text('@${r.slug}', style: const TextStyle(fontSize: 11)),
+                                        onPressed: () {
+                                          _contentCtrl.text = '${_contentCtrl.text} @${r.slug} '.trimLeft();
+                                        },
+                                      ),
                                   ],
                                 ),
-                              ],
-                            ),
-                          ],
-                        ),
+                              ),
+                              Row(
+                                children: [
+                                  Checkbox(
+                                    value: _pinned,
+                                    onChanged: (v) => setState(() => _pinned = v ?? false),
+                                  ),
+                                  const Text('Pin', style: TextStyle(fontSize: 12)),
+                                  const SizedBox(width: 8),
+                                  FilledButton.icon(
+                                    onPressed: () => _submitBlackboardPost(projectId),
+                                    icon: const Icon(Icons.send, size: 15),
+                                    label: const Text('Post'),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ],
                       ),
                     ),
                   ),
@@ -347,7 +377,11 @@ class _BlackboardViewState extends ConsumerState<BlackboardView> {
                     error: (e, _) => Center(child: Text('Error: $e')),
                     data: (posts) {
                       if (posts.isEmpty) {
-                        return const Center(child: Text('No blackboard posts yet.', style: TextStyle(color: Colors.white54)));
+                        return const EmptyStatePanel(
+                          icon: Icons.forum_outlined,
+                          title: 'No blackboard posts yet.',
+                          subtitle: 'Pin architectural rules or broadcast milestones to all agents.',
+                        );
                       }
                       return ListView.separated(
                         padding: EdgeInsets.fromLTRB(16, _composerExpanded ? 0 : 14, 16, 16),
@@ -356,64 +390,29 @@ class _BlackboardViewState extends ConsumerState<BlackboardView> {
                         itemBuilder: (context, idx) {
                           final p = posts[idx];
                           final collapsed = _collapsedPosts.contains(p.id);
-                          return Card(
-                            color: p.pinned ? const Color(0xFF23304F) : AppTheme.card,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              side: BorderSide(
-                                color: p.pinned ? const Color(0xFFF59E0B) : AppTheme.border,
-                                width: p.pinned ? 1.6 : 1,
-                              ),
-                            ),
-                            child: Padding(
-                              padding: const EdgeInsets.all(14),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      if (p.pinned) ...[
-                                        const StatusBadge(label: 'PINNED', color: Color(0xFFF59E0B)),
-                                        const SizedBox(width: 8),
-                                      ],
-                                      Expanded(
-                                        child: InkWell(
-                                          onTap: () {
-                                            setState(() {
-                                              if (collapsed) {
-                                                _collapsedPosts.remove(p.id);
-                                              } else {
-                                                _collapsedPosts.add(p.id);
-                                              }
-                                            });
-                                          },
-                                          child: Text(
-                                            p.title.isEmpty ? 'Update' : p.title,
-                                            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
-                                          ),
-                                        ),
+                          final authorSlug = p.authorRoleSlug.isEmpty ? 'system' : p.authorRoleSlug;
+                          final isThreadReply = p.parentPostId.isNotEmpty;
+
+                          final card = HoverCard(
+                            accentColor: p.pinned ? AppTheme.gold : AppTheme.roleColor(authorSlug),
+                            highlighted: p.pinned,
+                            padding: const EdgeInsets.all(14),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    if (p.pinned) ...[
+                                      const StatusBadge(
+                                        label: 'PINNED RULE',
+                                        color: AppTheme.gold,
+                                        icon: Icons.push_pin,
                                       ),
-                                      StatusBadge(
-                                        label: '@${p.authorRoleSlug.isEmpty ? "system" : p.authorRoleSlug}',
-                                        color: AppTheme.clientColor(p.authorRoleSlug == 'human' ? 'human' : 'custom'),
-                                      ),
-                                      const SizedBox(width: 4),
-                                      IconButton(
-                                        tooltip: p.pinned ? 'Unpin' : 'Pin',
-                                        icon: Icon(
-                                          p.pinned ? Icons.push_pin : Icons.push_pin_outlined,
-                                          size: 16,
-                                          color: p.pinned ? const Color(0xFFF59E0B) : null,
-                                        ),
-                                        onPressed: () async {
-                                          await ref.read(apiClientProvider).pinBlackboardPost(projectId, p.id, !p.pinned);
-                                          invalidateProjectData(ref);
-                                        },
-                                      ),
-                                      IconButton(
-                                        tooltip: collapsed ? 'Expand post' : 'Collapse post',
-                                        icon: Icon(collapsed ? Icons.expand_more : Icons.expand_less, size: 18),
-                                        onPressed: () {
+                                      const SizedBox(width: 8),
+                                    ],
+                                    Expanded(
+                                      child: InkWell(
+                                        onTap: () {
                                           setState(() {
                                             if (collapsed) {
                                               _collapsedPosts.remove(p.id);
@@ -422,15 +421,76 @@ class _BlackboardViewState extends ConsumerState<BlackboardView> {
                                             }
                                           });
                                         },
+                                        child: Text(
+                                          p.title.isEmpty ? 'Update' : p.title,
+                                          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5),
+                                        ),
                                       ),
-                                    ],
-                                  ),
-                                  if (!collapsed) ...[
-                                    const SizedBox(height: 6),
-                                    SelectableText(p.content, style: const TextStyle(fontSize: 13, height: 1.4)),
+                                    ),
+                                    RoleAvatar(slug: authorSlug, isHuman: authorSlug == 'human', size: 22),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      '@$authorSlug',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: AppTheme.roleColor(authorSlug),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      AppTheme.relativeTime(p.createdAt),
+                                      style: const TextStyle(fontSize: 11, color: Colors.white38),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    IconButton(
+                                      tooltip: p.pinned ? 'Unpin' : 'Pin',
+                                      visualDensity: VisualDensity.compact,
+                                      icon: Icon(
+                                        p.pinned ? Icons.push_pin : Icons.push_pin_outlined,
+                                        size: 16,
+                                        color: p.pinned ? AppTheme.gold : Colors.white54,
+                                      ),
+                                      onPressed: () async {
+                                        await ref.read(apiClientProvider).pinBlackboardPost(projectId, p.id, !p.pinned);
+                                        invalidateProjectData(ref);
+                                      },
+                                    ),
+                                    IconButton(
+                                      tooltip: collapsed ? 'Expand post' : 'Collapse post',
+                                      visualDensity: VisualDensity.compact,
+                                      icon: Icon(collapsed ? Icons.expand_more : Icons.expand_less, size: 18),
+                                      onPressed: () {
+                                        setState(() {
+                                          if (collapsed) {
+                                            _collapsedPosts.remove(p.id);
+                                          } else {
+                                            _collapsedPosts.add(p.id);
+                                          }
+                                        });
+                                      },
+                                    ),
                                   ],
+                                ),
+                                if (!collapsed) ...[
+                                  const SizedBox(height: 8),
+                                  SelectableText(p.content, style: const TextStyle(fontSize: 13.5, height: 1.45, color: Colors.white)),
                                 ],
+                              ],
+                            ),
+                          );
+
+                          if (!isThreadReply) return card;
+                          return Padding(
+                            padding: const EdgeInsets.only(left: 18),
+                            child: Container(
+                              decoration: BoxDecoration(
+                                border: Border(
+                                  left: BorderSide(color: AppTheme.accent.withValues(alpha: 0.45), width: 2),
+                                ),
                               ),
+                              padding: const EdgeInsets.only(left: 12),
+                              child: card,
                             ),
                           );
                         },
@@ -448,127 +508,154 @@ class _BlackboardViewState extends ConsumerState<BlackboardView> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+              Container(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                decoration: const BoxDecoration(
+                  color: AppTheme.surface,
+                  border: Border(bottom: BorderSide(color: AppTheme.border)),
+                ),
                 child: Row(
                   children: [
-                    const Text('@human Chat', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                    Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFEC4899).withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: const Color(0xFFEC4899).withValues(alpha: 0.45)),
+                      ),
+                      child: const Icon(Icons.forum, size: 18, color: Color(0xFFF472B6)),
+                    ),
+                    const SizedBox(width: 10),
+                    const Text('@human Chat', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
                     if (unreadInbox.isNotEmpty) ...[
                       const SizedBox(width: 8),
-                      StatusBadge(label: '${unreadInbox.length} unread', color: const Color(0xFFEC4899)),
+                      StatusBadge(label: '${unreadInbox.length} unread', color: const Color(0xFFEC4899), dot: true),
                     ],
                     if (holdCount > 0) ...[
                       const SizedBox(width: 6),
-                      StatusBadge(label: '$holdCount hold', color: const Color(0xFFF59E0B)),
+                      StatusBadge(label: '$holdCount hold', color: AppTheme.amber, dot: true),
                     ],
                     const Spacer(),
-                    Text(
-                      '${chatState.mentions.length}${chatState.hasMore ? '+' : ''} msgs',
-                      style: const TextStyle(fontSize: 11, color: Colors.white54),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: AppTheme.surfaceElevated,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: AppTheme.border),
+                      ),
+                      child: Text(
+                        '${chatState.mentions.length}${chatState.hasMore ? '+' : ''} msgs',
+                        style: AppTheme.monoStyle.copyWith(fontSize: 10.5, color: Colors.white54),
+                      ),
                     ),
                   ],
                 ),
               ),
-              const Divider(height: 1),
               Expanded(
-                child: chatState.isLoadingInitial && chatState.mentions.isEmpty
-                    ? const Center(child: CircularProgressIndicator())
-                    : chatState.error != null && chatState.mentions.isEmpty
-                        ? Center(child: Text('Error: ${chatState.error}'))
-                        : entries.isEmpty
-                            ? const Center(
-                                child: Text(
-                                  'No messages yet. Mention @role or @all below.',
-                                  style: TextStyle(color: Colors.white54),
-                                ),
-                              )
-                            : Stack(
-                                children: [
-                                  ListView.builder(
-                                    controller: _chatScrollCtrl,
-                                    reverse: true,
-                                    padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
-                                    itemCount: entries.length + 1,
-                                    itemBuilder: (context, idx) {
-                                      if (idx == entries.length) {
+                child: DotGridBackground(
+                  dotColor: Colors.white.withValues(alpha: 0.035),
+                  child: chatState.isLoadingInitial && chatState.mentions.isEmpty
+                      ? const Center(child: CircularProgressIndicator())
+                      : chatState.error != null && chatState.mentions.isEmpty
+                          ? Center(child: Text('Error: ${chatState.error}'))
+                          : entries.isEmpty
+                              ? const EmptyStatePanel(
+                                  icon: Icons.mark_chat_unread_outlined,
+                                  title: 'No messages yet.',
+                                  subtitle: 'Mention @role or @all below to message agents.',
+                                )
+                              : Stack(
+                                  children: [
+                                    ListView.builder(
+                                      controller: _chatScrollCtrl,
+                                      reverse: true,
+                                      padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+                                      itemCount: entries.length + 1,
+                                      itemBuilder: (context, idx) {
+                                        if (idx == entries.length) {
+                                          return Padding(
+                                            padding: const EdgeInsets.only(bottom: 12),
+                                            child: Center(
+                                              child: chatState.isLoadingOlder
+                                                  ? const Row(
+                                                      mainAxisSize: MainAxisSize.min,
+                                                      children: [
+                                                        SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+                                                        SizedBox(width: 8),
+                                                        Text('Loading older messages...', style: TextStyle(fontSize: 12, color: Colors.white54)),
+                                                      ],
+                                                    )
+                                                  : chatState.hasMore
+                                                      ? OutlinedButton.icon(
+                                                          onPressed: () => ref.read(humanChatProvider.notifier).loadOlder(),
+                                                          icon: const Icon(Icons.history, size: 15),
+                                                          label: const Text('Load older 50 messages'),
+                                                        )
+                                                      : const Text(
+                                                          'Beginning of conversation',
+                                                          style: TextStyle(fontSize: 11, color: Colors.white38),
+                                                        ),
+                                            ),
+                                          );
+                                        }
+
+                                        final entry = entries[idx];
+                                        final showDateHeader = idx == entries.length - 1 ||
+                                            !_sameLocalDay(entry.createdAt, entries[idx + 1].createdAt);
+
                                         return Padding(
-                                          padding: const EdgeInsets.only(bottom: 12),
-                                          child: Center(
-                                            child: chatState.isLoadingOlder
-                                                ? const Row(
-                                                    mainAxisSize: MainAxisSize.min,
-                                                    children: [
-                                                      SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
-                                                      SizedBox(width: 8),
-                                                      Text('Loading older messages...', style: TextStyle(fontSize: 12, color: Colors.white54)),
-                                                    ],
-                                                  )
-                                                : chatState.hasMore
-                                                    ? OutlinedButton.icon(
-                                                        onPressed: () => ref.read(humanChatProvider.notifier).loadOlder(),
-                                                        icon: const Icon(Icons.history, size: 15),
-                                                        label: const Text('Load older 50 messages'),
-                                                      )
-                                                    : const Text(
-                                                        'Beginning of conversation',
-                                                        style: TextStyle(fontSize: 11, color: Colors.white38),
-                                                      ),
+                                          padding: const EdgeInsets.only(top: 10),
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                                            children: [
+                                              if (showDateHeader) _DateDividerChip(date: entry.createdAt),
+                                              if (entry.isOutgoing)
+                                                _OutgoingChatBubble(targets: entry.targets)
+                                              else
+                                                _IncomingChatBubble(
+                                                  mention: entry.incomingMention!,
+                                                  isReplying: _replyingMentionId == entry.incomingMention!.id,
+                                                  replyController: _inlineReplyCtrl,
+                                                  replyFocusNode: _inlineReplyFocus,
+                                                  candidates: candidates,
+                                                  onToggleReply: () => _toggleInlineReply(entry.incomingMention!),
+                                                  onHold: () => _holdMention(projectId, entry.incomingMention!),
+                                                  onApprove: () => _approveMention(projectId, entry.incomingMention!),
+                                                  onSubmitReply: () => _submitInlineReply(projectId, entry.incomingMention!),
+                                                  onEscapeReply: () => setState(() => _replyingMentionId = null),
+                                                ),
+                                            ],
                                           ),
                                         );
-                                      }
-
-                                      final entry = entries[idx];
-                                      final showDateHeader = idx == entries.length - 1 ||
-                                          !_sameLocalDay(entry.createdAt, entries[idx + 1].createdAt);
-
-                                      return Padding(
-                                        padding: const EdgeInsets.only(top: 10),
-                                        child: Column(
-                                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                                          children: [
-                                            if (showDateHeader) _DateDividerChip(date: entry.createdAt),
-                                            if (entry.isOutgoing)
-                                              _OutgoingChatBubble(targets: entry.targets)
-                                            else
-                                              _IncomingChatBubble(
-                                                mention: entry.incomingMention!,
-                                                isReplying: _replyingMentionId == entry.incomingMention!.id,
-                                                replyController: _inlineReplyCtrl,
-                                                replyFocusNode: _inlineReplyFocus,
-                                                candidates: candidates,
-                                                onToggleReply: () => _toggleInlineReply(entry.incomingMention!),
-                                                onHold: () => _holdMention(projectId, entry.incomingMention!),
-                                                onApprove: () => _approveMention(projectId, entry.incomingMention!),
-                                                onSubmitReply: () => _submitInlineReply(projectId, entry.incomingMention!),
-                                                onEscapeReply: () => setState(() => _replyingMentionId = null),
-                                              ),
-                                          ],
-                                        ),
-                                      );
-                                    },
-                                  ),
-                                  if (_showJumpToBottom)
-                                    Positioned(
-                                      right: 14,
-                                      bottom: 12,
-                                      child: FilledButton.tonalIcon(
-                                        onPressed: _scrollToLatest,
-                                        icon: const Icon(Icons.arrow_downward, size: 15),
-                                        label: const Text('Latest', style: TextStyle(fontSize: 12)),
-                                      ),
+                                      },
                                     ),
-                                ],
-                              ),
+                                    if (_showJumpToBottom)
+                                      Positioned(
+                                        right: 14,
+                                        bottom: 12,
+                                        child: FilledButton.tonalIcon(
+                                          onPressed: _scrollToLatest,
+                                          icon: const Icon(Icons.arrow_downward, size: 15),
+                                          label: const Text('Latest', style: TextStyle(fontSize: 12)),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                ),
               ),
-              const Divider(height: 1),
-              Padding(
+              Container(
                 padding: const EdgeInsets.all(14),
+                decoration: const BoxDecoration(
+                  color: AppTheme.surface,
+                  border: Border(top: BorderSide(color: AppTheme.border)),
+                ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
                       children: [
-                        const Text('Direct Mention', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                        const Text('Direct Mention', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5)),
                         const SizedBox(width: 8),
                         Expanded(
                           child: Wrap(
@@ -578,7 +665,7 @@ class _BlackboardViewState extends ConsumerState<BlackboardView> {
                               for (final t in liveTargets)
                                 StatusBadge(
                                   label: hasExplicitTargets ? '@$t' : '@$t (기본)',
-                                  color: t == 'all' ? const Color(0xFF38BDF8) : AppTheme.accent,
+                                  color: t == 'all' ? const Color(0xFF38BDF8) : AppTheme.roleColor(t),
                                 ),
                             ],
                           ),
@@ -994,6 +1081,7 @@ class _IncomingChatBubble extends StatelessWidget {
   Widget build(BuildContext context) {
     final (badgeLabel, badgeColor) = _statusBadge();
     final sender = mention.fromRoleSlug.isEmpty ? 'system' : mention.fromRoleSlug;
+    final senderColor = AppTheme.roleColor(sender);
     final hhmm = mention.createdAt.toLocal().toString().substring(11, 16);
 
     return Align(
@@ -1002,9 +1090,26 @@ class _IncomingChatBubble extends StatelessWidget {
         padding: const EdgeInsets.only(right: 28),
         child: Container(
           decoration: BoxDecoration(
-            color: AppTheme.card,
-            borderRadius: BorderRadius.circular(12),
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color(0xFF151E31), AppTheme.surfaceElevated],
+            ),
+            borderRadius: const BorderRadius.only(
+              topLeft: Radius.circular(4),
+              topRight: Radius.circular(14),
+              bottomLeft: Radius.circular(14),
+              bottomRight: Radius.circular(14),
+            ),
             border: Border.all(color: _borderColor(), width: mention.status == 'resolved' ? 1 : 1.3),
+            boxShadow: [
+              if (mention.status == 'unread')
+                BoxShadow(
+                  color: const Color(0xFFEC4899).withValues(alpha: 0.12),
+                  blurRadius: 14,
+                  offset: const Offset(0, 4),
+                ),
+            ],
           ),
           padding: const EdgeInsets.all(12),
           child: Column(
@@ -1012,19 +1117,21 @@ class _IncomingChatBubble extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  Text('@$sender', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                  RoleAvatar(slug: sender, isHuman: sender == 'human', size: 22),
+                  const SizedBox(width: 7),
+                  Text('@$sender', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: senderColor)),
                   if (mention.sourceType.isNotEmpty && mention.sourceType != 'direct') ...[
                     const SizedBox(width: 6),
                     StatusBadge(label: mention.sourceType, color: const Color(0xFF38BDF8)),
                   ],
                   const SizedBox(width: 6),
-                  StatusBadge(label: badgeLabel, color: badgeColor),
+                  StatusBadge(label: badgeLabel, color: badgeColor, dot: mention.status == 'unread'),
                   const Spacer(),
                   Text(hhmm, style: const TextStyle(fontSize: 11, color: Colors.white38)),
                 ],
               ),
               const SizedBox(height: 8),
-              SelectableText(mention.message, style: const TextStyle(fontSize: 13)),
+              SelectableText(mention.message, style: const TextStyle(fontSize: 13, height: 1.4)),
               const SizedBox(height: 8),
               Align(
                 alignment: Alignment.centerRight,
@@ -1140,9 +1247,18 @@ class _OutgoingChatBubble extends StatelessWidget {
         padding: const EdgeInsets.only(left: 36),
         child: Container(
           decoration: BoxDecoration(
-            color: AppTheme.accent.withValues(alpha: 0.16),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: AppTheme.accent.withValues(alpha: 0.45)),
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color(0xFF231F4A), Color(0xFF171A34)],
+            ),
+            borderRadius: const BorderRadius.only(
+              topLeft: Radius.circular(14),
+              topRight: Radius.circular(4),
+              bottomLeft: Radius.circular(14),
+              bottomRight: Radius.circular(14),
+            ),
+            border: Border.all(color: AppTheme.accent.withValues(alpha: 0.48)),
           ),
           padding: const EdgeInsets.all(12),
           child: Column(

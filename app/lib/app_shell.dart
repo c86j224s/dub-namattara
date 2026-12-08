@@ -66,6 +66,10 @@ class _AppShellState extends ConsumerState<AppShell> {
     final sseConnected = ref.watch(sseConnectedProvider);
     final humanInbox = ref.watch(humanInboxProvider).asData?.value ?? [];
     final unreadCount = humanInbox.where((m) => m.status == 'unread').length;
+    final roles = ref.watch(rolesProvider).asData?.value ?? const <Role>[];
+    final activeSessions = roles.fold<int>(0, (sum, r) => sum + r.sessions.length);
+    final dagNodes = ref.watch(dagProvider).asData?.value.nodes ?? const <DAGNode>[];
+    final activeTasks = dagNodes.where((n) => n.status == 'in_progress' || n.status == 'ready').length;
 
     ref.listen<AsyncValue<List<Project>>>(projectsProvider, (_, next) {
       final list = next.asData?.value;
@@ -85,103 +89,319 @@ class _AppShellState extends ConsumerState<AppShell> {
     _syncSSE(activeProjectId);
 
     const views = [
-      RolesView(),
-      BlackboardView(),
-      DagView(),
-      KnowledgeView(),
-      ActivityView(),
+      RolesView(key: ValueKey('view_roles')),
+      BlackboardView(key: ValueKey('view_blackboard')),
+      DagView(key: ValueKey('view_dag')),
+      KnowledgeView(key: ValueKey('view_knowledge')),
+      ActivityView(key: ValueKey('view_activity')),
     ];
 
     return Scaffold(
-      appBar: AppBar(
-        backgroundColor: AppTheme.surface,
-        elevation: 0,
-        titleSpacing: 16,
-        title: Row(
-          children: [
-            const Icon(Icons.hub, color: AppTheme.accent),
-            const SizedBox(width: 10),
-            const Text('dub-namattara', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 17)),
-            const SizedBox(width: 20),
-            if (projects.isNotEmpty)
-              DropdownButton<String>(
-                value: activeProjectId,
-                underline: const SizedBox.shrink(),
-                items: [
-                  for (final p in projects) DropdownMenuItem(value: p.id, child: Text('${p.name} (${p.slug})')),
-                ],
-                onChanged: (v) {
-                  if (v != null) {
-                    ref.read(selectedProjectIdProvider.notifier).select(v);
-                  }
-                },
-              ),
-            const SizedBox(width: 8),
-            OutlinedButton.icon(
-              onPressed: () => _showCreateProjectDialog(context),
-              icon: const Icon(Icons.add, size: 16),
-              label: const Text('New Project'),
-            ),
-            const Spacer(),
-            StatusBadge(
-              label: sseConnected ? 'LIVE SSE' : 'POLLING',
-              color: sseConnected ? const Color(0xFF10B981) : const Color(0xFFF59E0B),
-            ),
-            const SizedBox(width: 12),
-            if (unreadCount > 0)
-              ActionChip(
-                avatar: const Icon(Icons.notifications_active, size: 16, color: Color(0xFFEC4899)),
-                label: Text('@human ($unreadCount)'),
-                onPressed: () => setState(() => _tabIndex = 1),
-              ),
-          ],
-        ),
-      ),
-      body: Row(
+      body: Column(
         children: [
-          NavigationRail(
-            backgroundColor: AppTheme.surface,
-            selectedIndex: _tabIndex,
-            onDestinationSelected: (i) => setState(() => _tabIndex = i),
-            labelType: NavigationRailLabelType.all,
-            destinations: [
-              const NavigationRailDestination(icon: Icon(Icons.groups_outlined), selectedIcon: Icon(Icons.groups), label: Text('Roles')),
-              NavigationRailDestination(
-                icon: Badge(isLabelVisible: unreadCount > 0, label: Text('$unreadCount'), child: const Icon(Icons.forum_outlined)),
-                selectedIcon: const Icon(Icons.forum),
-                label: const Text('Blackboard'),
+          // Top Command Bar
+          Container(
+            height: 60,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [Color(0xFF101624), AppTheme.surface],
               ),
-              const NavigationRailDestination(icon: Icon(Icons.account_tree_outlined), selectedIcon: Icon(Icons.account_tree), label: Text('DAG')),
-              const NavigationRailDestination(icon: Icon(Icons.psychology_outlined), selectedIcon: Icon(Icons.psychology), label: Text('Knowledge')),
-              const NavigationRailDestination(icon: Icon(Icons.bolt_outlined), selectedIcon: Icon(Icons.bolt), label: Text('Activity')),
-            ],
-          ),
-          const VerticalDivider(width: 1),
-          Expanded(
-            child: projectsAsync.when(
-              loading: () => const Center(child: CircularProgressIndicator()),
-              error: (e, _) => Center(child: Text('Failed to connect to server: $e')),
-              data: (list) {
-                if (list.isEmpty) {
-                  return Center(
-                    child: Column(
+              border: Border(bottom: BorderSide(color: AppTheme.border)),
+            ),
+            child: Row(
+              children: [
+                const TabletEmblem(size: 32),
+                const SizedBox(width: 11),
+                const Text(
+                  'dub-namattara',
+                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16, letterSpacing: -0.3),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: AppTheme.gold.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: AppTheme.gold.withValues(alpha: 0.35)),
+                  ),
+                  child: const Text(
+                    '운명의 서판',
+                    style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: AppTheme.gold),
+                  ),
+                ),
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 12),
+                  child: Text('/', style: TextStyle(color: Colors.white24, fontSize: 18)),
+                ),
+                if (projects.isNotEmpty)
+                  Container(
+                    height: 36,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    decoration: BoxDecoration(
+                      color: AppTheme.bg,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: AppTheme.borderBright),
+                    ),
+                    child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Text('No projects yet.', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
-                        const SizedBox(height: 8),
-                        const Text('Create your first multi-agent workspace to get started.', style: TextStyle(color: Colors.white60)),
-                        const SizedBox(height: 16),
-                        FilledButton.icon(
-                          onPressed: () => _showCreateProjectDialog(context),
-                          icon: const Icon(Icons.add),
-                          label: const Text('Create Project'),
+                        const Icon(Icons.layers_outlined, size: 15, color: AppTheme.cyan),
+                        const SizedBox(width: 7),
+                        DropdownButtonHideUnderline(
+                          child: DropdownButton<String>(
+                            value: activeProjectId,
+                            dropdownColor: AppTheme.surfaceElevated,
+                            borderRadius: BorderRadius.circular(12),
+                            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.white),
+                            icon: const Icon(Icons.expand_more, size: 17, color: Colors.white54),
+                            items: [
+                              for (final p in projects)
+                                DropdownMenuItem(
+                                  value: p.id,
+                                  child: Text('${p.name} (${p.slug})'),
+                                ),
+                            ],
+                            onChanged: (v) {
+                              if (v != null) {
+                                ref.read(selectedProjectIdProvider.notifier).select(v);
+                              }
+                            },
+                          ),
                         ),
                       ],
                     ),
-                  );
-                }
-                return views[_tabIndex];
-              },
+                  ),
+                const SizedBox(width: 8),
+                SizedBox(
+                  height: 36,
+                  child: OutlinedButton.icon(
+                    onPressed: () => _showCreateProjectDialog(context),
+                    icon: const Icon(Icons.add, size: 16),
+                    label: const Text('New Project', style: TextStyle(fontSize: 12.5)),
+                  ),
+                ),
+                const Spacer(),
+                if (activeProjectId != null) ...[
+                  MetricPill(
+                    label: 'online',
+                    value: '$activeSessions',
+                    color: activeSessions > 0 ? AppTheme.emerald : const Color(0xFF94A3B8),
+                    pulse: activeSessions > 0,
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: (sseConnected ? AppTheme.emerald : AppTheme.amber).withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: (sseConnected ? AppTheme.emerald : AppTheme.amber).withValues(alpha: 0.45),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      PulsingDot(
+                        color: sseConnected ? AppTheme.emerald : AppTheme.amber,
+                        size: 7,
+                        animate: sseConnected,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        sseConnected ? 'LIVE SSE' : 'POLLING',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.4,
+                          color: sseConnected ? AppTheme.emerald : AppTheme.amber,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (unreadCount > 0) ...[
+                  const SizedBox(width: 10),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(999),
+                    onTap: () => setState(() => _tabIndex = 1),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFEC4899).withValues(alpha: 0.18),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: const Color(0xFFEC4899).withValues(alpha: 0.7)),
+                        boxShadow: [
+                          BoxShadow(
+                            color: const Color(0xFFEC4899).withValues(alpha: 0.2),
+                            blurRadius: 12,
+                          ),
+                        ],
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const PulsingDot(color: Color(0xFFEC4899), size: 7, animate: true),
+                          const SizedBox(width: 6),
+                          Text(
+                            '@human ($unreadCount)',
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFFF472B6),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          // Main Workspace
+          Expanded(
+            child: Row(
+              children: [
+                // Custom Obsidian Navigation Sidebar
+                Container(
+                  width: 92,
+                  decoration: const BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [AppTheme.surface, Color(0xFF0A0D15)],
+                    ),
+                    border: Border(right: BorderSide(color: AppTheme.border)),
+                  ),
+                  child: Column(
+                    children: [
+                      const SizedBox(height: 12),
+                      _NavRailItem(
+                        icon: Icons.groups_outlined,
+                        selectedIcon: Icons.groups,
+                        label: 'Roles',
+                        selected: _tabIndex == 0,
+                        badgeCount: activeSessions,
+                        badgeColor: AppTheme.emerald,
+                        onTap: () => setState(() => _tabIndex = 0),
+                      ),
+                      _NavRailItem(
+                        icon: Icons.forum_outlined,
+                        selectedIcon: Icons.forum,
+                        label: 'Blackboard',
+                        selected: _tabIndex == 1,
+                        badgeCount: unreadCount,
+                        badgeColor: const Color(0xFFEC4899),
+                        onTap: () => setState(() => _tabIndex = 1),
+                      ),
+                      _NavRailItem(
+                        icon: Icons.account_tree_outlined,
+                        selectedIcon: Icons.account_tree,
+                        label: 'DAG',
+                        selected: _tabIndex == 2,
+                        badgeCount: activeTasks,
+                        badgeColor: AppTheme.cyan,
+                        onTap: () => setState(() => _tabIndex = 2),
+                      ),
+                      _NavRailItem(
+                        icon: Icons.psychology_outlined,
+                        selectedIcon: Icons.psychology,
+                        label: 'Knowledge',
+                        selected: _tabIndex == 3,
+                        onTap: () => setState(() => _tabIndex = 3),
+                      ),
+                      _NavRailItem(
+                        icon: Icons.bolt_outlined,
+                        selectedIcon: Icons.bolt,
+                        label: 'Activity',
+                        selected: _tabIndex == 4,
+                        onTap: () => setState(() => _tabIndex = 4),
+                      ),
+                      const Spacer(),
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 14),
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: AppTheme.surfaceElevated,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: AppTheme.border),
+                        ),
+                        child: Text(
+                          'MCP v1',
+                          style: AppTheme.monoStyle.copyWith(fontSize: 10, color: Colors.white38),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                // Ambient Stage
+                Expanded(
+                  child: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: RadialGradient(
+                              center: const Alignment(-0.85, -0.9),
+                              radius: 1.2,
+                              colors: [
+                                AppTheme.gold.withValues(alpha: 0.045),
+                                Colors.transparent,
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      Positioned.fill(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: RadialGradient(
+                              center: const Alignment(0.9, 0.9),
+                              radius: 1.1,
+                              colors: [
+                                AppTheme.accent.withValues(alpha: 0.055),
+                                Colors.transparent,
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      projectsAsync.when(
+                        loading: () => const Center(child: CircularProgressIndicator()),
+                        error: (e, _) => EmptyStatePanel(
+                          icon: Icons.cloud_off_outlined,
+                          title: 'Server Connection Failed',
+                          subtitle: '$e',
+                        ),
+                        data: (list) {
+                          if (list.isEmpty) {
+                            return EmptyStatePanel(
+                              icon: Icons.auto_awesome,
+                              title: 'No projects yet.',
+                              subtitle: 'Create your first multi-agent workspace on the Tablet of Destinies.',
+                              action: FilledButton.icon(
+                                onPressed: () => _showCreateProjectDialog(context),
+                                icon: const Icon(Icons.add),
+                                label: const Text('Create Project'),
+                              ),
+                            );
+                          }
+                          return AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 180),
+                            switchInCurve: Curves.easeOut,
+                            switchOutCurve: Curves.easeIn,
+                            child: views[_tabIndex],
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ),
         ],
@@ -196,16 +416,22 @@ class _AppShellState extends ConsumerState<AppShell> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('New Project'),
+        title: const Row(
+          children: [
+            TabletEmblem(size: 24),
+            SizedBox(width: 10),
+            Text('New Project'),
+          ],
+        ),
         content: SizedBox(
-          width: 380,
+          width: 400,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               TextField(controller: slugCtrl, decoration: const InputDecoration(labelText: 'Slug (e.g. my-app)')),
-              const SizedBox(height: 10),
+              const SizedBox(height: 12),
               TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Name')),
-              const SizedBox(height: 10),
+              const SizedBox(height: 12),
               TextField(controller: descCtrl, maxLines: 2, decoration: const InputDecoration(labelText: 'Description')),
             ],
           ),
@@ -225,5 +451,137 @@ class _AppShellState extends ConsumerState<AppShell> {
       ref.invalidate(projectsProvider);
       ref.read(selectedProjectIdProvider.notifier).select(p.id);
     }
+  }
+}
+
+class _NavRailItem extends StatefulWidget {
+  final IconData icon;
+  final IconData selectedIcon;
+  final String label;
+  final bool selected;
+  final int badgeCount;
+  final Color? badgeColor;
+  final VoidCallback onTap;
+
+  const _NavRailItem({
+    required this.icon,
+    required this.selectedIcon,
+    required this.label,
+    required this.selected,
+    this.badgeCount = 0,
+    this.badgeColor,
+    required this.onTap,
+  });
+
+  @override
+  State<_NavRailItem> createState() => _NavRailItemState();
+}
+
+class _NavRailItemState extends State<_NavRailItem> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final badgeCol = widget.badgeColor ?? AppTheme.accent;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              color: widget.selected
+                  ? AppTheme.accent.withValues(alpha: 0.16)
+                  : (_hovered ? Colors.white.withValues(alpha: 0.04) : Colors.transparent),
+              border: Border.all(
+                color: widget.selected
+                    ? AppTheme.accent.withValues(alpha: 0.45)
+                    : Colors.transparent,
+              ),
+            ),
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                if (widget.selected)
+                  Positioned(
+                    left: 0,
+                    top: 6,
+                    bottom: 6,
+                    child: Container(
+                      width: 3,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(999),
+                        gradient: const LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [AppTheme.gold, AppTheme.accent],
+                        ),
+                      ),
+                    ),
+                  ),
+                Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          Icon(
+                            widget.selected ? widget.selectedIcon : widget.icon,
+                            size: 22,
+                            color: widget.selected
+                                ? Colors.white
+                                : (_hovered ? Colors.white70 : Colors.white54),
+                          ),
+                          if (widget.badgeCount > 0)
+                            Positioned(
+                              right: -10,
+                              top: -5,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                decoration: BoxDecoration(
+                                  color: badgeCol,
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(color: AppTheme.surface, width: 1.5),
+                                ),
+                                child: Text(
+                                  '${widget.badgeCount}',
+                                  style: const TextStyle(
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 5),
+                      Text(
+                        widget.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: widget.selected ? FontWeight.w700 : FontWeight.w500,
+                          color: widget.selected ? Colors.white : Colors.white60,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }

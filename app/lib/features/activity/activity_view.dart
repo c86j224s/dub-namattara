@@ -10,91 +10,198 @@ class ActivityView extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final projectId = ref.watch(selectedProjectIdProvider);
     if (projectId == null) {
-      return const Center(child: Text('Select a project first.'));
+      return const EmptyStatePanel(
+        icon: Icons.bolt,
+        title: 'No Project Selected',
+        subtitle: 'Select a project to inspect the live activity timeline.',
+      );
     }
     final crossOnly = ref.watch(crossDomainOnlyProvider);
     final activityAsync = ref.watch(activityProvider);
+    final eventsList = activityAsync.asData?.value ?? const [];
+    final crossCount = eventsList.where((e) => e.crossDomain).length;
 
     return Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
-          child: Row(
-            children: [
-              const Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Live Activity Feed', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
-                  Text('Real-time SSE stream across all attached agents & human actions', style: TextStyle(fontSize: 12, color: Colors.white60)),
-                ],
+        ViewHeader(
+          icon: Icons.bolt,
+          iconColor: AppTheme.cyan,
+          title: 'Live Activity Feed',
+          subtitle: 'Real-time SSE event timeline across attached agents & human decisions',
+          metrics: [
+            MetricPill(label: 'events', value: '${eventsList.length}', color: AppTheme.cyan),
+            if (crossCount > 0)
+              MetricPill(label: 'cross-domain', value: '$crossCount', color: AppTheme.amber),
+          ],
+          actions: [
+            FilterChip(
+              avatar: Icon(
+                Icons.warning_amber_rounded,
+                size: 15,
+                color: crossOnly ? AppTheme.amber : Colors.white54,
               ),
-              const Spacer(),
-              FilterChip(
-                label: const Text('Cross-domain only'),
-                selected: crossOnly,
-                onSelected: (v) => ref.read(crossDomainOnlyProvider.notifier).toggle(v),
+              label: const Text('Cross-domain only', style: TextStyle(fontSize: 12)),
+              selected: crossOnly,
+              selectedColor: AppTheme.amber.withValues(alpha: 0.18),
+              side: BorderSide(
+                color: crossOnly ? AppTheme.amber.withValues(alpha: 0.65) : AppTheme.borderBright,
               ),
-              const SizedBox(width: 8),
-              IconButton(
-                onPressed: () => ref.invalidate(activityProvider),
-                icon: const Icon(Icons.refresh),
-              ),
-            ],
-          ),
+              onSelected: (v) => ref.read(crossDomainOnlyProvider.notifier).toggle(v),
+            ),
+            IconButton(
+              tooltip: 'Refresh',
+              onPressed: () => ref.invalidate(activityProvider),
+              icon: const Icon(Icons.refresh),
+            ),
+          ],
         ),
-        const Divider(height: 1),
         Expanded(
           child: activityAsync.when(
             loading: () => const Center(child: CircularProgressIndicator()),
             error: (e, _) => Center(child: Text('Error: $e')),
             data: (events) {
               if (events.isEmpty) {
-                return const Center(child: Text('No activity events yet.', style: TextStyle(color: Colors.white54)));
+                return const EmptyStatePanel(
+                  icon: Icons.bolt_outlined,
+                  title: 'No activity events yet.',
+                  subtitle: 'Agent actions, DAG transitions, and cross-domain warnings appear here live.',
+                );
               }
-              return ListView.separated(
+              return ListView.builder(
                 padding: const EdgeInsets.all(20),
                 itemCount: events.length,
-                separatorBuilder: (_, _) => const SizedBox(height: 8),
                 itemBuilder: (context, idx) {
                   final ev = events[idx];
                   final clientCol = AppTheme.clientColor(ev.clientType);
-                  return Card(
-                    color: ev.crossDomain ? const Color(0xFFF59E0B).withValues(alpha: 0.1) : AppTheme.card,
-                    child: ListTile(
-                      leading: Icon(
-                        ev.crossDomain ? Icons.warning_amber_rounded : Icons.bolt,
-                        color: ev.crossDomain ? const Color(0xFFF59E0B) : clientCol,
-                      ),
-                      title: Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              ev.summary,
-                              maxLines: 3,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                  final nodeCol = ev.crossDomain ? AppTheme.amber : clientCol;
+                  final isFirst = idx == 0;
+                  final isLast = idx == events.length - 1;
+
+                  return IntrinsicHeight(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        // Timeline rail & glowing node dot
+                        SizedBox(
+                          width: 32,
+                          child: Column(
+                            children: [
+                              Expanded(
+                                flex: 1,
+                                child: Container(
+                                  width: 2,
+                                  color: isFirst ? Colors.transparent : AppTheme.border,
+                                ),
+                              ),
+                              Container(
+                                width: 14,
+                                height: 14,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: nodeCol.withValues(alpha: 0.22),
+                                  border: Border.all(color: nodeCol, width: 2),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: nodeCol.withValues(alpha: 0.35),
+                                      blurRadius: 8,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Expanded(
+                                flex: 3,
+                                child: Container(
+                                  width: 2,
+                                  color: isLast ? Colors.transparent : AppTheme.border,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Padding(
+                            padding: EdgeInsets.only(bottom: isLast ? 0 : 10),
+                            child: HoverCard(
+                              accentColor: ev.crossDomain ? AppTheme.amber : nodeCol,
+                              highlighted: ev.crossDomain,
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          ev.summary,
+                                          maxLines: 3,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, height: 1.35),
+                                        ),
+                                      ),
+                                      if (ev.crossDomain) ...[
+                                        const SizedBox(width: 8),
+                                        const StatusBadge(
+                                          label: 'CROSS-DOMAIN',
+                                          color: AppTheme.amber,
+                                          icon: Icons.warning_amber_rounded,
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Wrap(
+                                    spacing: 10,
+                                    runSpacing: 4,
+                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                    children: [
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: AppTheme.bg,
+                                          borderRadius: BorderRadius.circular(6),
+                                          border: Border.all(color: AppTheme.border),
+                                        ),
+                                        child: Text(
+                                          ev.action,
+                                          style: AppTheme.monoStyle.copyWith(fontSize: 10.5, color: Colors.white70),
+                                        ),
+                                      ),
+                                      if (ev.actorRoleSlug.isNotEmpty)
+                                        Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            RoleAvatar(
+                                              slug: ev.actorRoleSlug,
+                                              isHuman: ev.actorRoleSlug == 'human',
+                                              size: 18,
+                                            ),
+                                            const SizedBox(width: 5),
+                                            Text(
+                                              '@${ev.actorRoleSlug}',
+                                              style: TextStyle(
+                                                fontSize: 11.5,
+                                                fontWeight: FontWeight.w600,
+                                                color: AppTheme.roleColor(ev.actorRoleSlug),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      if (ev.clientType.isNotEmpty)
+                                        StatusBadge(label: ev.clientType, color: clientCol, dot: true),
+                                      Text(
+                                        '${AppTheme.relativeTime(ev.createdAt)} · ${ev.createdAt.toLocal().toString().substring(11, 19)}',
+                                        style: AppTheme.monoStyle.copyWith(fontSize: 10.5, color: Colors.white38),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
-                          if (ev.crossDomain) ...[
-                            const SizedBox(width: 8),
-                            const StatusBadge(label: 'CROSS-DOMAIN', color: Color(0xFFF59E0B)),
-                          ],
-                        ],
-                      ),
-                      subtitle: Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: Wrap(
-                          spacing: 8,
-                          children: [
-                            Text(ev.action, style: const TextStyle(fontSize: 11, color: Colors.white54)),
-                            if (ev.actorRoleSlug.isNotEmpty)
-                              Text('@${ev.actorRoleSlug}', style: const TextStyle(fontSize: 11, color: Colors.white70)),
-                            if (ev.clientType.isNotEmpty)
-                              Text('[${ev.clientType}]', style: TextStyle(fontSize: 11, color: clientCol)),
-                            Text(ev.createdAt.toLocal().toString().substring(11, 19), style: const TextStyle(fontSize: 11, color: Colors.white38)),
-                          ],
                         ),
-                      ),
+                      ],
                     ),
                   );
                 },
