@@ -21,7 +21,7 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		Name:        "workspace_overview",
 		Description: "Get a token-compact project overview (pinned previews, role session counts, top ready/in-progress tasks, stats).",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in workspaceOverviewIn) (*mcp.CallToolResult, any, error) {
-		b, err := s.resolveBinding(ctx, req, state, in.Project)
+		b, err := s.resolveBinding(ctx, req, state, in.Project, false)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -43,7 +43,7 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		Name:        "role_list",
 		Description: "List all persistent roles in the project along with their domain scopes and currently attached agent sessions.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in roleListIn) (*mcp.CallToolResult, any, error) {
-		b, err := s.resolveBinding(ctx, req, state, in.Project)
+		b, err := s.resolveBinding(ctx, req, state, in.Project, false)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -68,7 +68,7 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		Name:        "role_upsert",
 		Description: "Create or update a persistent role and its soft-ownership domain scope.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in roleUpsertIn) (*mcp.CallToolResult, any, error) {
-		b, err := s.resolveBinding(ctx, req, state, in.Project)
+		b, err := s.resolveBinding(ctx, req, state, in.Project, true)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -218,7 +218,7 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		Name:        "dag_node_upsert",
 		Description: "Create or update a goal or task node in the execution DAG, optionally linking goal_id, depends_on (blocking), and spawned_from (non-blocking follow-up) in one call. Updating another role's node triggers a soft-ownership notification.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in dagNodeUpsertIn) (*mcp.CallToolResult, any, error) {
-		b, err := s.resolveBinding(ctx, req, state, in.Project)
+		b, err := s.resolveBinding(ctx, req, state, in.Project, true)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -255,7 +255,7 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		Name:        "dag_edge_add",
 		Description: "Add a depends_on (blocking), spawned_from (non-blocking follow-up), or parent_of edge in the execution DAG. Rejects cycles and automatically updates ready status.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in dagEdgeAddIn) (*mcp.CallToolResult, any, error) {
-		b, err := s.resolveBinding(ctx, req, state, in.Project)
+		b, err := s.resolveBinding(ctx, req, state, in.Project, true)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -275,7 +275,7 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		Name:        "dag_edge_remove",
 		Description: "Remove an edge from the execution DAG and recompute ready statuses.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in dagEdgeRemoveIn) (*mcp.CallToolResult, any, error) {
-		b, err := s.resolveBinding(ctx, req, state, in.Project)
+		b, err := s.resolveBinding(ctx, req, state, in.Project, true)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -299,7 +299,7 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		Name:        "dag_query",
 		Description: "Query goals, tasks, and scoped dependency edges in the execution DAG (excludes done/cancelled by default; returns compact previews).",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in dagQueryIn) (*mcp.CallToolResult, any, error) {
-		b, err := s.resolveBinding(ctx, req, state, in.Project)
+		b, err := s.resolveBinding(ctx, req, state, in.Project, false)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -336,7 +336,7 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		Name:        "dag_node_get",
 		Description: "Fetch full details, recent work logs, incident edges, and linked knowledge for a single DAG node.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in dagNodeGetIn) (*mcp.CallToolResult, any, error) {
-		b, err := s.resolveBinding(ctx, req, state, in.Project)
+		b, err := s.resolveBinding(ctx, req, state, in.Project, false)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -363,7 +363,7 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		Name:        "dag_task_claim",
 		Description: "Transition a DAG task status and optionally claim/release ownership for the current agent session.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in dagTaskClaimIn) (*mcp.CallToolResult, any, error) {
-		b, err := s.resolveBinding(ctx, req, state, in.Project)
+		b, err := s.resolveBinding(ctx, req, state, in.Project, true)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -394,7 +394,7 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		Name:        "work_log_add",
 		Description: "Append a progress, handoff, artifact, blocker, or decision log entry to a DAG task. Parses @role mentions automatically.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in workLogAddIn) (*mcp.CallToolResult, any, error) {
-		b, err := s.resolveBinding(ctx, req, state, in.Project)
+		b, err := s.resolveBinding(ctx, req, state, in.Project, true)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -429,9 +429,9 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 	}
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "knowledge_upsert",
-		Description: "Create, update, supersede, or promote a knowledge/memory node in the unified knowledge graph.",
+		Description: "Create, update, supersede, or promote a durable knowledge/memory node (architecture decisions, API/schema specs, conventions, facts, gotchas) in the unified knowledge graph.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in knowledgeUpsertIn) (*mcp.CallToolResult, any, error) {
-		b, err := s.resolveBinding(ctx, req, state, in.Project)
+		b, err := s.resolveBinding(ctx, req, state, in.Project, true)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -466,7 +466,7 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		Name:        "knowledge_mark_status",
 		Description: "Mark a knowledge node as stale (needs review) or verify it as active and up to date.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in knowledgeMarkStatusIn) (*mcp.CallToolResult, any, error) {
-		b, err := s.resolveBinding(ctx, req, state, in.Project)
+		b, err := s.resolveBinding(ctx, req, state, in.Project, true)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -491,7 +491,7 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		Name:        "knowledge_edge_upsert",
 		Description: "Connect two knowledge nodes or link a DAG goal/task node to a knowledge node.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in knowledgeEdgeUpsertIn) (*mcp.CallToolResult, any, error) {
-		b, err := s.resolveBinding(ctx, req, state, in.Project)
+		b, err := s.resolveBinding(ctx, req, state, in.Project, true)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -529,7 +529,7 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		Name:        "knowledge_search",
 		Description: "Search shared knowledge and role memories using FTS5 BM25 ranking (excludes superseded by default; returns compact previews; use knowledge_get for full content).",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in knowledgeSearchIn) (*mcp.CallToolResult, any, error) {
-		b, err := s.resolveBinding(ctx, req, state, in.Project)
+		b, err := s.resolveBinding(ctx, req, state, in.Project, false)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -571,7 +571,7 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		Name:        "knowledge_get",
 		Description: "Fetch full content, 1-hop neighbor summaries/edges, and linked DAG nodes for a single knowledge node.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in knowledgeGetIn) (*mcp.CallToolResult, any, error) {
-		b, err := s.resolveBinding(ctx, req, state, in.Project)
+		b, err := s.resolveBinding(ctx, req, state, in.Project, false)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -609,7 +609,7 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		Name:        "knowledge_subgraph",
 		Description: "Traverse N-hop neighbors of a knowledge node (capped at max_nodes=25 by default) with edges and connected DAG links.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in knowledgeSubgraphIn) (*mcp.CallToolResult, any, error) {
-		b, err := s.resolveBinding(ctx, req, state, in.Project)
+		b, err := s.resolveBinding(ctx, req, state, in.Project, false)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -640,7 +640,7 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		Name:        "knowledge_history",
 		Description: "Retrieve the full supersede version chain for a knowledge node (oldest to latest).",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in knowledgeHistoryIn) (*mcp.CallToolResult, any, error) {
-		b, err := s.resolveBinding(ctx, req, state, in.Project)
+		b, err := s.resolveBinding(ctx, req, state, in.Project, false)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -664,7 +664,7 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		Name:        "blackboard_post",
 		Description: "Post a message or threaded reply on the project shared blackboard. Automatically notifies @role and @all mentions.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in blackboardPostIn) (*mcp.CallToolResult, any, error) {
-		b, err := s.resolveBinding(ctx, req, state, in.Project)
+		b, err := s.resolveBinding(ctx, req, state, in.Project, true)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -695,7 +695,7 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		Name:        "blackboard_list",
 		Description: "Read pinned decisions and recent posts on the project shared blackboard (compact previews by default).",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in blackboardListIn) (*mcp.CallToolResult, any, error) {
-		b, err := s.resolveBinding(ctx, req, state, in.Project)
+		b, err := s.resolveBinding(ctx, req, state, in.Project, false)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -729,7 +729,7 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		Name:        "mention_send",
 		Description: "Send a direct @mention to another role, @human, or @all.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in mentionSendIn) (*mcp.CallToolResult, any, error) {
-		b, err := s.resolveBinding(ctx, req, state, in.Project)
+		b, err := s.resolveBinding(ctx, req, state, in.Project, true)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -759,7 +759,7 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		Name:        "inbox_list",
 		Description: "List mentions and soft-ownership alerts in a role's inbox.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in inboxListIn) (*mcp.CallToolResult, any, error) {
-		b, err := s.resolveBinding(ctx, req, state, in.Project)
+		b, err := s.resolveBinding(ctx, req, state, in.Project, true)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -792,7 +792,7 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		Name:        "inbox_update",
 		Description: "Acknowledge or resolve a mention in your inbox, optionally sending a reply mention back.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in inboxUpdateIn) (*mcp.CallToolResult, any, error) {
-		b, err := s.resolveBinding(ctx, req, state, in.Project)
+		b, err := s.resolveBinding(ctx, req, state, in.Project, true)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -815,7 +815,7 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		Name:        "inbox_wait",
 		Description: "Long-poll until an unread mention, blackboard post, or DAG update arrives for your role (default 120s / 2 minutes). If nothing arrives, stay silent to the user and call inbox_wait again while the session is open.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in inboxWaitIn) (*mcp.CallToolResult, any, error) {
-		b, err := s.resolveBinding(ctx, req, state, in.Project)
+		b, err := s.resolveBinding(ctx, req, state, in.Project, true)
 		if err != nil {
 			return nil, nil, err
 		}

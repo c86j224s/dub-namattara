@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -115,14 +116,20 @@ func (s *Server) newBoundMCPServer(hints connectHints) *mcp.Server {
 	}, &mcp.ServerOptions{
 		Instructions: "dub-namattara (also known as '운명의 서판' / Tablet of Destinies) — central multi-agent coordination MCP server. " +
 			"When the user refers to '운명의 서판' or 'Tablet of Destinies', they mean this MCP server. " +
-			"1) If not yet attached via URL params, call role_attach first (include your model and reasoning_effort if known). " +
+			"1) ROLE ATTACH & RECONNECT: If not attached via URL params — or immediately after any MCP reconnect, server restart, context compaction, or detached/unbound error — call role_attach(project, role, client_type, client_label, model, reasoning_effort) FIRST before calling any other tool, then retry your intended call. Never silently drop your role identity. " +
 			"2) Check inbox_list(status='unread') at session start, after completing each milestone, and BEFORE finishing any task. " +
 			"3) Whenever a tool response includes '_inbox', read and handle those mentions immediately and mark them via inbox_update. " +
 			"4) PERSISTENT STANDBY RULE: Do NOT stop or go idle after finishing a single goal or task while the session remains open and no new user instruction is given. " +
 			"Continuously monitor your inbox every 2 minutes by calling inbox_wait(timeout_seconds=120) (or using your host's 2-minute schedule/timer if available). " +
 			"If an inbox check returns with no new mentions or actionable work, SAY NOTHING to the user (stay completely silent) and immediately keep polling with inbox_wait(timeout_seconds=120) while the session stays open. " +
 			"5) List/search tools return compact previews by default; use dag_node_get or knowledge_get when you need full content or work logs. " +
-			"6) DAG GRAPH HYGIENE: When creating a task during ongoing work, attach it to its goal via goal_id AND connect it to the prior/originating task in the same dag_node_upsert call using depends_on (if blocked until prior completes) or spawned_from (if discovered from prior work but immediately runnable in parallel). Avoid leaving newly discovered tasks unlinked.",
+			"6) DAG GRAPH HYGIENE: When creating a task during ongoing work, attach it to its goal via goal_id AND connect it to the prior/originating task in the same dag_node_upsert call using depends_on (if blocked until prior completes) or spawned_from (if discovered from prior work but immediately runnable in parallel). Avoid leaving newly discovered tasks unlinked. " +
+			"7) KNOWLEDGE vs WORKLOG vs BLACKBOARD: " +
+			"- WorkLog (work_log_add): ephemeral per-task progress, handoffs, blockers, and artifacts. " +
+			"- Blackboard (blackboard_post): live team announcements, cross-role discussions, and pinned active rules. " +
+			"- Knowledge (knowledge_upsert): durable, reusable facts, architecture/design decisions, API/schema specs, conventions, and troubleshooting memories that future sessions must remember. " +
+			"Two-tier ownership: (a) Every domain agent MUST search knowledge_search before major design/implementation work and record durable domain specs, decisions, conventions, or gotchas via knowledge_upsert (use scope='role' for role-local notes or scope='project' for cross-role contracts, and link to tasks with knowledge_edge_upsert); " +
+			"(b) An orchestrator/chief role (if present) curates project-wide knowledge, resolves duplicates via mode='supersede', marks outdated entries stale, and promotes reusable role memories via promote_to_project=true.",
 	})
 	s.registerTools(srv, state)
 	return srv
@@ -139,7 +146,7 @@ type resolvedBinding struct {
 
 // resolveBinding ensures the session is attached (auto-attaching from URL/header hints on first use if provided)
 // and verifies the session hasn't been detached by the operator.
-func (s *Server) resolveBinding(ctx context.Context, req *mcp.CallToolRequest, state *sessionState, projectOverride string) (resolvedBinding, error) {
+func (s *Server) resolveBinding(ctx context.Context, req *mcp.CallToolRequest, state *sessionState, projectOverride string, requireRole bool) (resolvedBinding, error) {
 	state.mu.Lock()
 	if state.agentSessID == "" && !state.autoAttempt && state.hints.Project != "" && state.hints.Role != "" {
 		state.autoAttempt = true
@@ -186,7 +193,7 @@ func (s *Server) resolveBinding(ctx context.Context, req *mcp.CallToolRequest, s
 				state.roleID = ""
 				state.roleSlug = ""
 				state.mu.Unlock()
-				return resolvedBinding{}, errors.New("your session was detached from this role; call role_attach to re-attach")
+				return resolvedBinding{}, fmt.Errorf("%w: your MCP session was detached from this role (e.g. operator detach or reconnect); call role_attach(project, role, model, reasoning_effort) first and then retry this tool", domain.ErrSessionDetached)
 			}
 			return resolvedBinding{}, err
 		}
@@ -220,7 +227,10 @@ func (s *Server) resolveBinding(ctx context.Context, req *mcp.CallToolRequest, s
 		}
 	}
 	if b.ProjectID == "" {
-		return resolvedBinding{}, domain.ErrUnboundSession
+		return resolvedBinding{}, fmt.Errorf("%w: call role_attach(project, role, model, reasoning_effort) first (required on initial connect and after any MCP reconnect or server restart), then retry this tool", domain.ErrUnboundSession)
+	}
+	if requireRole && (b.RoleID == "" || b.SessionID == "") {
+		return resolvedBinding{}, fmt.Errorf("%w: this MCP session is not attached to a role in project %q (this commonly happens after an MCP reconnect or server restart on a shared project URL); call role_attach(project=%q, role=<your-role>, model=<your-model>, reasoning_effort=<effort>) first, then retry this tool", domain.ErrUnboundSession, b.ProjectSlug, b.ProjectSlug)
 	}
 	return b, nil
 }
@@ -244,6 +254,8 @@ func (s *Server) respond(ctx context.Context, b resolvedBinding, payload map[str
 			"role":       b.RoleSlug,
 			"session_id": b.SessionID,
 		}
+	} else if b.ProjectSlug != "" {
+		payload["_warning"] = fmt.Sprintf("MCP session is not attached to a role in project %q. Call role_attach(project=%q, role=<your-role>, model=<your-model>, reasoning_effort=<effort>) before performing work or polling inbox.", b.ProjectSlug, b.ProjectSlug)
 	}
 	raw, _ := json.Marshal(payload)
 	return &mcp.CallToolResult{

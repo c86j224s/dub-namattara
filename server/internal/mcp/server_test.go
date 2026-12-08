@@ -359,3 +359,85 @@ func TestMCPTokenOptimizedQueries(t *testing.T) {
 		t.Fatalf("expected compact preview in _inbox piggyback, got %+v", latest)
 	}
 }
+
+func TestMCPRequiresRoleAttachAfterReconnect(t *testing.T) {
+	ctx := context.Background()
+	db, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	svc := service.New(db, events.NewHub())
+	if _, _, err := svc.CreateProject(ctx, service.CreateProjectInput{
+		Slug: "reconn-proj",
+		Name: "Reconnect Project",
+	}); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+
+	mcpSrv := mcpserver.New(svc)
+	httpClient := &http.Client{Transport: handlerRoundTripper{handler: mcpSrv}}
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "codex", Version: "1.0.0"}, nil)
+	cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:             "http://localhost:8787/mcp?project=reconn-proj",
+		HTTPClient:           httpClient,
+		DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+
+	// Read-only discovery succeeds with _warning prompting role_attach
+	rolesOut := callToolJSON(t, cs, "role_list", map[string]any{})
+	warn, _ := rolesOut["_warning"].(string)
+	if !strings.Contains(warn, "role_attach") {
+		t.Fatalf("expected _warning mentioning role_attach, got %+v", rolesOut)
+	}
+
+	// Mutating / inbox tools must fail loudly with actionable role_attach guidance
+	assertRequiresAttach := func(tool string, args map[string]any) {
+		t.Helper()
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
+		var msg string
+		if err != nil {
+			msg = err.Error()
+		} else if res != nil && res.IsError && len(res.Content) > 0 {
+			if tc, ok := res.Content[0].(*mcp.TextContent); ok {
+				msg = tc.Text
+			}
+		} else {
+			t.Fatalf("expected error calling %s without role_attach, got %+v", tool, res)
+		}
+		if !strings.Contains(msg, "role_attach") || !strings.Contains(msg, "not attached") {
+			t.Fatalf("expected error for %s to mention role_attach and 'not attached', got %q", tool, msg)
+		}
+	}
+
+	assertRequiresAttach("inbox_wait", map[string]any{"timeout_seconds": 1})
+	assertRequiresAttach("inbox_list", map[string]any{})
+	assertRequiresAttach("mention_send", map[string]any{"target_role": "human", "message": "hi"})
+	assertRequiresAttach("dag_node_upsert", map[string]any{"kind": "task", "title": "Unattached task"})
+
+	// After calling role_attach, _actor appears without _warning and protected tools succeed
+	_ = callToolJSON(t, cs, "role_attach", map[string]any{
+		"role":             "backend",
+		"model":            "test-model",
+		"reasoning_effort": "high",
+		"auto_create":       true,
+	})
+
+	rolesAfter := callToolJSON(t, cs, "role_list", map[string]any{})
+	if _, hasWarn := rolesAfter["_warning"]; hasWarn {
+		t.Fatalf("expected no _warning after role_attach, got %+v", rolesAfter)
+	}
+	actorMap, ok := rolesAfter["_actor"].(map[string]any)
+	if !ok || actorMap["role"] != "backend" {
+		t.Fatalf("expected _actor role=backend after role_attach, got %+v", rolesAfter)
+	}
+
+	_ = callToolJSON(t, cs, "dag_node_upsert", map[string]any{"kind": "task", "title": "Attached task"})
+	_ = callToolJSON(t, cs, "inbox_list", map[string]any{})
+}
