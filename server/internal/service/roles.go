@@ -492,3 +492,24 @@ func (s *Service) DetachSessionsByLabel(ctx context.Context, projectID, roleID, 
 	n, _ := res.RowsAffected()
 	return int(n), nil
 }
+
+func (s *Service) DetachProjectSessions(ctx context.Context, projectID string) (int, error) {
+	nowStr := formatTime(nowUTC())
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE agent_sessions SET status = 'detached', detached_at = ?
+		 WHERE project_id = ? AND status = 'active'`,
+		nowStr, projectID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	if n > 0 {
+		s.recordActivity(ctx, projectID, Actor{RoleSlug: "human", ClientType: domain.ClientHuman},
+			"sessions.detached_all", "project", projectID, false,
+			fmt.Sprintf("Detached %d active session(s)", n),
+			map[string]any{"detached_count": n},
+		)
+	}
+	return int(n), nil
+}

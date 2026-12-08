@@ -9,6 +9,7 @@ import 'features/activity/activity_view.dart';
 import 'features/blackboard/blackboard_view.dart';
 import 'features/dag/dag_view.dart';
 import 'features/knowledge/knowledge_view.dart';
+import 'features/projects/project_hub_dialog.dart';
 import 'features/roles/roles_view.dart';
 
 class AppShell extends ConsumerStatefulWidget {
@@ -24,7 +25,6 @@ class _AppShellState extends ConsumerState<AppShell> {
   String? _connectedProjectId;
   Timer? _fallbackTimer;
   Timer? _sseDebounceTimer;
-  bool _refreshProjectsPending = false;
 
   @override
   void dispose() {
@@ -35,18 +35,11 @@ class _AppShellState extends ConsumerState<AppShell> {
   }
 
   void _scheduleSSERefresh([String? eventName]) {
-    if (eventName == 'project.autopilot_changed') {
-      _refreshProjectsPending = true;
-    }
     if (_sseDebounceTimer?.isActive ?? false) return;
     _sseDebounceTimer = Timer(const Duration(milliseconds: 300), () {
       _sseDebounceTimer = null;
       if (mounted) {
         invalidateProjectData(ref);
-        if (_refreshProjectsPending) {
-          _refreshProjectsPending = false;
-          ref.invalidate(projectsProvider);
-        }
       }
     });
   }
@@ -160,54 +153,31 @@ class _AppShellState extends ConsumerState<AppShell> {
                   padding: EdgeInsets.symmetric(horizontal: 12),
                   child: Text('/', style: TextStyle(color: Colors.white24, fontSize: 18)),
                 ),
-                if (projects.isNotEmpty)
-                  Container(
-                    height: 36,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    decoration: BoxDecoration(
-                      color: AppTheme.bg,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: AppTheme.borderBright),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.layers_outlined, size: 15, color: AppTheme.cyan),
-                        const SizedBox(width: 7),
-                        DropdownButtonHideUnderline(
-                          child: DropdownButton<String>(
-                            value: activeProjectId,
-                            dropdownColor: AppTheme.surfaceElevated,
-                            borderRadius: BorderRadius.circular(12),
-                            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.white),
-                            icon: const Icon(Icons.expand_more, size: 17, color: Colors.white54),
-                            items: [
-                              for (final p in projects)
-                                DropdownMenuItem(
-                                  value: p.id,
-                                  child: Text('${p.name} (${p.slug})'),
-                                ),
-                            ],
-                            onChanged: (v) {
-                              if (v != null) {
-                                ref.read(selectedProjectIdProvider.notifier).select(v);
-                              }
-                            },
+                Expanded(
+                  child: Row(
+                    children: [
+                      if (activeProject != null) ...[
+                        Flexible(
+                          child: _ProjectSwitcherButton(
+                            activeProject: activeProject,
+                            projects: projects,
+                            onTap: () => _showProjectHubDialog(context, activeProject.id),
                           ),
                         ),
+                        const SizedBox(width: 8),
                       ],
-                    ),
-                  ),
-                const SizedBox(width: 8),
-                SizedBox(
-                  height: 36,
-                  child: OutlinedButton.icon(
-                    onPressed: () => _showCreateProjectDialog(context),
-                    icon: const Icon(Icons.add, size: 16),
-                    label: const Text('New Project', style: TextStyle(fontSize: 12.5)),
+                      SizedBox(
+                        height: 36,
+                        child: OutlinedButton.icon(
+                          onPressed: () => _showCreateProjectDialog(context),
+                          icon: const Icon(Icons.add, size: 16),
+                          label: const Text('New Project', style: TextStyle(fontSize: 12.5)),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                const Spacer(),
+                const SizedBox(width: 12),
                 if (activeProject != null) ...[
                   _AutopilotTogglePill(
                     autopilot: activeProject.autopilot,
@@ -464,6 +434,18 @@ class _AppShellState extends ConsumerState<AppShell> {
     );
   }
 
+  Future<void> _showProjectHubDialog(BuildContext context, String? selectedProjectId) async {
+    ref.invalidate(projectsProvider);
+    await showDialog<void>(
+      context: context,
+      builder: (_) => ProjectHubDialog(
+        selectedProjectId: selectedProjectId,
+        onSelectProject: (id) => ref.read(selectedProjectIdProvider.notifier).select(id),
+        onCreateProject: () => _showCreateProjectDialog(context),
+      ),
+    );
+  }
+
   Future<void> _showCreateProjectDialog(BuildContext context) async {
     final slugCtrl = TextEditingController();
     final nameCtrl = TextEditingController();
@@ -506,6 +488,127 @@ class _AppShellState extends ConsumerState<AppShell> {
       ref.invalidate(projectsProvider);
       ref.read(selectedProjectIdProvider.notifier).select(p.id);
     }
+  }
+}
+
+class _ProjectSwitcherButton extends StatelessWidget {
+  final Project activeProject;
+  final List<Project> projects;
+  final VoidCallback onTap;
+
+  const _ProjectSwitcherButton({
+    required this.activeProject,
+    required this.projects,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final otherLiveProjects = projects.where((p) => p.id != activeProject.id && p.isLive).toList();
+    final otherActiveRoles = otherLiveProjects.fold<int>(0, (sum, p) => sum + p.activeRoles);
+    final otherTooltip = otherLiveProjects
+        .map((p) => '@${p.slug}: ${p.activeRoles > 0 ? '${p.activeRoles} role(s)' : 'tmux'}')
+        .join('\n');
+
+    return Tooltip(
+      message: otherLiveProjects.isEmpty
+          ? 'Open Project Hub to switch workspace & view connected roles'
+          : 'Open Project Hub — other live projects:\n$otherTooltip',
+      child: Material(
+        color: AppTheme.bg,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: const BorderSide(color: AppTheme.borderBright),
+        ),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: onTap,
+          child: Container(
+            height: 36,
+            padding: const EdgeInsets.symmetric(horizontal: 11),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.layers_outlined, size: 15, color: AppTheme.cyan),
+                const SizedBox(width: 7),
+                Flexible(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 230),
+                    child: Text(
+                      '${activeProject.name} (${activeProject.slug})',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.white),
+                    ),
+                  ),
+                ),
+                if (activeProject.activeRoles > 0) ...[
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: AppTheme.emerald.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: AppTheme.emerald.withValues(alpha: 0.5)),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 6,
+                          height: 6,
+                          decoration: const BoxDecoration(color: AppTheme.emerald, shape: BoxShape.circle),
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          '${activeProject.activeRoles}',
+                          style: const TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.emerald,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ] else if (activeProject.tmuxRunning) ...[
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: AppTheme.cyan.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: AppTheme.cyan.withValues(alpha: 0.45)),
+                    ),
+                    child: const Text(
+                      'tmux',
+                      style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: AppTheme.cyan),
+                    ),
+                  ),
+                ],
+                if (otherLiveProjects.isNotEmpty) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: AppTheme.cyan.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: AppTheme.cyan.withValues(alpha: 0.45)),
+                    ),
+                    child: Text(
+                      otherActiveRoles > 0 ? '+$otherActiveRoles active' : '+${otherLiveProjects.length} tmux',
+                      style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: AppTheme.cyan),
+                    ),
+                  ),
+                ],
+                const SizedBox(width: 6),
+                const Icon(Icons.unfold_more, size: 16, color: Colors.white54),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 

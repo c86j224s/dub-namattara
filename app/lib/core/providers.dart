@@ -301,6 +301,7 @@ final knowledgeHistoryProvider =
 });
 
 void invalidateProjectData(WidgetRef ref) {
+  ref.invalidate(projectsProvider);
   ref.invalidate(rolesProvider);
   ref.invalidate(tmuxStatusProvider);
   ref.invalidate(dagProvider);

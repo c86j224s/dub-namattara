@@ -279,3 +279,136 @@ func TestRoleLauncherPersistenceAndTmuxStatusExcludesHumanAndChief(t *testing.T)
 		t.Fatalf("expected only qa window with antigravity & can_resume=true (excluding human & chief), got %+v", st.Windows)
 	}
 }
+
+func TestProjectConnectionSummaryAndDetachAll(t *testing.T) {
+	db, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	hub := events.NewHub()
+	svc := service.New(db, hub)
+	router := api.NewRouter(svc, hub)
+	ctx := t.Context()
+
+	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		req := httptest.NewRequest(method, path, &buf)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := doReq(http.MethodPost, "/api/v1/projects", map[string]any{"slug": "alpha", "name": "Alpha"}); rec.Code != http.StatusCreated {
+		t.Fatalf("create alpha: %d (%s)", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/projects", map[string]any{"slug": "beta", "name": "Beta"}); rec.Code != http.StatusCreated {
+		t.Fatalf("create beta: %d (%s)", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/projects/alpha/roles", map[string]any{"slug": "backend", "name": "Backend"}); rec.Code != http.StatusOK {
+		t.Fatalf("create alpha/backend: %d", rec.Code)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/projects/alpha/roles", map[string]any{"slug": "frontend", "name": "Frontend"}); rec.Code != http.StatusOK {
+		t.Fatalf("create alpha/frontend: %d", rec.Code)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/projects/beta/roles", map[string]any{"slug": "qa", "name": "QA"}); rec.Code != http.StatusOK {
+		t.Fatalf("create beta/qa: %d", rec.Code)
+	}
+
+	if _, _, _, err := svc.AttachSession(ctx, service.AttachSessionInput{
+		Project: "alpha", Role: "backend", ClientType: "claude-code", ClientLabel: "claude-1",
+	}); err != nil {
+		t.Fatalf("attach alpha/backend #1: %v", err)
+	}
+	if _, _, _, err := svc.AttachSession(ctx, service.AttachSessionInput{
+		Project: "alpha", Role: "backend", ClientType: "claude-code", ClientLabel: "claude-2",
+	}); err != nil {
+		t.Fatalf("attach alpha/backend #2: %v", err)
+	}
+	if _, _, _, err := svc.AttachSession(ctx, service.AttachSessionInput{
+		Project: "alpha", Role: "frontend", ClientType: "codex", ClientLabel: "codex-1",
+	}); err != nil {
+		t.Fatalf("attach alpha/frontend: %v", err)
+	}
+	if _, _, _, err := svc.AttachSession(ctx, service.AttachSessionInput{
+		Project: "beta", Role: "qa", ClientType: "antigravity", ClientLabel: "agy-1",
+	}); err != nil {
+		t.Fatalf("attach beta/qa: %v", err)
+	}
+
+	if rec := doReq(http.MethodPost, "/api/v1/projects/alpha/mentions", map[string]any{
+		"target_roles": []string{"human"},
+		"message":      "Need review",
+		"actor_role":   "chief",
+	}); rec.Code != http.StatusCreated {
+		t.Fatalf("create human mention: %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	type projectDTO struct {
+		Slug               string   `json:"slug"`
+		ActiveRoles        int      `json:"active_roles"`
+		ActiveSessions     int      `json:"active_sessions"`
+		ConnectedRoleSlugs []string `json:"connected_role_slugs"`
+		HumanUnread        int      `json:"human_unread"`
+	}
+	fetchProjects := func() map[string]projectDTO {
+		rec := doReq(http.MethodGet, "/api/v1/projects", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("list projects expected 200, got %d (%s)", rec.Code, rec.Body.String())
+		}
+		var out struct {
+			Projects []projectDTO `json:"projects"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("unmarshal projects: %v", err)
+		}
+		m := make(map[string]projectDTO, len(out.Projects))
+		for _, p := range out.Projects {
+			m[p.Slug] = p
+		}
+		return m
+	}
+
+	bySlug := fetchProjects()
+	alpha := bySlug["alpha"]
+	if alpha.ActiveRoles != 2 || alpha.ActiveSessions != 3 || alpha.HumanUnread != 1 ||
+		len(alpha.ConnectedRoleSlugs) != 2 || alpha.ConnectedRoleSlugs[0] != "backend" || alpha.ConnectedRoleSlugs[1] != "frontend" {
+		t.Fatalf("unexpected alpha summary: %+v", alpha)
+	}
+	beta := bySlug["beta"]
+	if beta.ActiveRoles != 1 || beta.ActiveSessions != 1 || beta.HumanUnread != 0 ||
+		len(beta.ConnectedRoleSlugs) != 1 || beta.ConnectedRoleSlugs[0] != "qa" {
+		t.Fatalf("unexpected beta summary: %+v", beta)
+	}
+
+	// Bodyless POST to detach-all for alpha
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/alpha/sessions/detach-all", nil)
+	recDetach := httptest.NewRecorder()
+	router.ServeHTTP(recDetach, req)
+	if recDetach.Code != http.StatusOK {
+		t.Fatalf("detach-all expected 200, got %d (%s)", recDetach.Code, recDetach.Body.String())
+	}
+	var detachRes struct {
+		Detached    int  `json:"detached"`
+		TmuxStopped bool `json:"tmux_stopped"`
+	}
+	if err := json.Unmarshal(recDetach.Body.Bytes(), &detachRes); err != nil {
+		t.Fatalf("unmarshal detach-all: %v", err)
+	}
+	if detachRes.Detached != 3 || detachRes.TmuxStopped {
+		t.Fatalf("expected detached=3 tmux_stopped=false, got %+v", detachRes)
+	}
+
+	after := fetchProjects()
+	if after["alpha"].ActiveRoles != 0 || after["alpha"].ActiveSessions != 0 || len(after["alpha"].ConnectedRoleSlugs) != 0 {
+		t.Fatalf("expected alpha detached, got %+v", after["alpha"])
+	}
+	if after["beta"].ActiveRoles != 1 || after["beta"].ActiveSessions != 1 {
+		t.Fatalf("expected beta unaffected, got %+v", after["beta"])
+	}
+}

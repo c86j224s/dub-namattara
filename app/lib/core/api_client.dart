@@ -152,6 +152,22 @@ class ApiClient {
     await _request('POST', '/api/v1/projects/$projectId/sessions/$sessionId/detach');
   }
 
+  Future<int> detachAllProjectSessions(
+    String projectId, {
+    bool stopTmux = false,
+    bool force = true,
+  }) async {
+    final res = await _request(
+      'POST',
+      '/api/v1/projects/$projectId/sessions/detach-all',
+      body: {
+        'stop_tmux': stopTmux,
+        'force': force,
+      },
+    );
+    return (res['detached'] as num?)?.toInt() ?? 0;
+  }
+
   Future<TmuxProjectStatus> getTmuxStatus(String projectId) async {
     final res = await _request('GET', '/api/v1/projects/$projectId/tmux');
     return TmuxProjectStatus.fromJson(res);

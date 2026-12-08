@@ -115,14 +115,20 @@ const (
 )
 
 type Project struct {
-	ID          string    `json:"id"`
-	Slug        string    `json:"slug"`
-	Name        string    `json:"name"`
-	Description string    `json:"description"`
-	Autopilot   bool      `json:"autopilot"`
-	RootPath    string    `json:"root_path,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID                 string    `json:"id"`
+	Slug               string    `json:"slug"`
+	Name               string    `json:"name"`
+	Description        string    `json:"description"`
+	Autopilot          bool      `json:"autopilot"`
+	RootPath           string    `json:"root_path,omitempty"`
+	ActiveRoles        int       `json:"active_roles"`
+	ActiveSessions     int       `json:"active_sessions"`
+	ConnectedRoleSlugs []string  `json:"connected_role_slugs,omitempty"`
+	HumanUnread        int       `json:"human_unread"`
+	TmuxRunning        bool      `json:"tmux_running"`
+	TmuxActiveWindows  int       `json:"tmux_active_windows"`
+	CreatedAt          time.Time `json:"created_at"`
+	UpdatedAt          time.Time `json:"updated_at"`
 }
 
 type RoleScope struct {

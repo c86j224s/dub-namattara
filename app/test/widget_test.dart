@@ -30,4 +30,87 @@ void main() {
     expect(find.text('Activity'), findsOneWidget);
     expect(find.text('No projects yet.'), findsOneWidget);
   });
+
+  testWidgets('Project Hub modal shows per-project connected role counts and filters', (WidgetTester tester) async {
+    final now = DateTime(2026, 12, 9);
+    final mockProjects = [
+      Project(
+        id: 'p-alpha',
+        slug: 'alpha',
+        name: 'Alpha Workspace',
+        description: 'Primary app',
+        rootPath: '/tmp/alpha',
+        activeRoles: 2,
+        activeSessions: 3,
+        connectedRoleSlugs: const ['backend', 'frontend'],
+        humanUnread: 1,
+        createdAt: now,
+        updatedAt: now,
+      ),
+      Project(
+        id: 'p-beta',
+        slug: 'beta',
+        name: 'Beta Service',
+        description: 'Background service',
+        activeRoles: 1,
+        activeSessions: 1,
+        connectedRoleSlugs: const ['qa'],
+        tmuxRunning: true,
+        tmuxActiveWindows: 1,
+        createdAt: now,
+        updatedAt: now,
+      ),
+      Project(
+        id: 'p-gamma',
+        slug: 'gamma',
+        name: 'Gamma Idle',
+        description: 'Dormant project',
+        createdAt: now,
+        updatedAt: now,
+      ),
+    ];
+
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          projectsProvider.overrideWith((ref) async => mockProjects),
+          rolesProvider.overrideWith((ref) async => <Role>[]),
+          tmuxStatusProvider.overrideWith((ref) async => null),
+          dagProvider.overrideWith((ref) async => DAGData(nodes: [], edges: [], links: [])),
+          blackboardProvider.overrideWith((ref) async => <BlackboardPost>[]),
+          humanInboxProvider.overrideWith((ref) async => <Mention>[]),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: const AppShell(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Alpha Workspace (alpha)'), findsOneWidget);
+    expect(find.text('+1 active'), findsOneWidget);
+
+    await tester.tap(find.text('Alpha Workspace (alpha)'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Project Hub'), findsOneWidget);
+    expect(find.text('2 roles connected · 3 sess'), findsOneWidget);
+    expect(find.text('1 role connected'), findsOneWidget);
+    expect(find.text('0 connected'), findsOneWidget);
+    expect(find.text('@backend'), findsOneWidget);
+    expect(find.text('@qa'), findsOneWidget);
+    expect(find.text('Stop & Disconnect'), findsOneWidget);
+    expect(find.text('Gamma Idle'), findsOneWidget);
+
+    await tester.tap(find.text('Connected only (2)'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Gamma Idle'), findsNothing);
+    expect(find.text('Alpha Workspace'), findsOneWidget);
+    expect(find.text('Beta Service'), findsOneWidget);
+  });
 }

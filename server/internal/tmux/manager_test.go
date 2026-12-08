@@ -26,6 +26,7 @@ type mockPaneState struct {
 type mockRunner struct {
 	hasTmux         bool
 	sessionRunning  bool
+	sessionName     string
 	windows         map[string]mockPaneState
 	calls           []mockCall
 	killOnInterrupt bool
@@ -45,6 +46,15 @@ func (r *mockRunner) Run(_ context.Context, name string, args ...string) (string
 		return "", "no subcommand", errors.New("no subcommand")
 	}
 	switch args[0] {
+	case "list-sessions":
+		if !r.sessionRunning {
+			return "", "no server running", errors.New("exit status 1")
+		}
+		name := r.sessionName
+		if name == "" {
+			name = "dub-alpha"
+		}
+		return name + "\t" + string(rune('0'+len(r.windows))) + "\n", "", nil
 	case "has-session":
 		if r.sessionRunning {
 			return "", "", nil
@@ -319,5 +329,31 @@ func TestManagerLifecycleAndForceKill(t *testing.T) {
 	}
 	if len(stopAllRes.StillRunning) != 0 || stopAllRes.Status.SessionRunning {
 		t.Fatalf("expected session stopped cleanly, got %+v", stopAllRes)
+	}
+}
+
+func TestListRunningSessions(t *testing.T) {
+	ctx := context.Background()
+
+	runner := &mockRunner{hasTmux: false}
+	mgr := &tmux.Manager{Runner: runner}
+	if got := mgr.ListRunningSessions(ctx); len(got) != 0 {
+		t.Fatalf("expected empty map when tmux absent, got %+v", got)
+	}
+
+	runner.hasTmux = true
+	if got := mgr.ListRunningSessions(ctx); len(got) != 0 {
+		t.Fatalf("expected empty map when no sessions running, got %+v", got)
+	}
+
+	runner.sessionRunning = true
+	runner.sessionName = "dub-beta"
+	runner.windows = map[string]mockPaneState{
+		"backend":  {pid: "1", command: "claude"},
+		"frontend": {pid: "2", command: "codex"},
+	}
+	got := mgr.ListRunningSessions(ctx)
+	if len(got) != 1 || got["dub-beta"] != 2 {
+		t.Fatalf("expected dub-beta=2 windows, got %+v", got)
 	}
 }

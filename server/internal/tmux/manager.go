@@ -521,6 +521,40 @@ func (m *Manager) listWindows(ctx context.Context, sess string) (map[string]rawP
 	return res, nil
 }
 
+func (m *Manager) ListRunningSessions(ctx context.Context) map[string]int {
+	res := make(map[string]int)
+	if m == nil {
+		return res
+	}
+	if _, err := m.runner().LookPath("tmux"); err != nil {
+		return res
+	}
+	out, _, err := m.runner().Run(ctx, "tmux", "list-sessions", "-F", "#{session_name}\t#{session_windows}")
+	if err != nil {
+		return res
+	}
+	trimmed := strings.TrimRight(out, "\r\n")
+	if trimmed == "" {
+		return res
+	}
+	for _, line := range strings.Split(trimmed, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		cols := strings.Split(line, "\t")
+		if len(cols) < 2 {
+			continue
+		}
+		name := strings.TrimSpace(cols[0])
+		if name == "" {
+			continue
+		}
+		wins, _ := strconv.Atoi(strings.TrimSpace(cols[1]))
+		res[name] = wins
+	}
+	return res
+}
+
 func (m *Manager) Status(ctx context.Context, proj domain.Project, roles []domain.Role, hasHistory map[string]bool) ProjectStatus {
 	sess := SessionName(proj.Slug)
 	st := ProjectStatus{

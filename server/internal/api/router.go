@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -72,6 +73,7 @@ func NewRouter(svc *service.Service, hub *events.Hub, opts ...Option) http.Handl
 	mux.HandleFunc("GET /api/v1/projects/{projectId}/roles/{roleId}/inbox-check", h.inboxCheck)
 
 	mux.HandleFunc("GET /api/v1/projects/{projectId}/sessions", h.listSessions)
+	mux.HandleFunc("POST /api/v1/projects/{projectId}/sessions/detach-all", h.detachAllProjectSessions)
 	mux.HandleFunc("POST /api/v1/projects/{projectId}/sessions/{sessionId}/detach", h.detachSession)
 	mux.HandleFunc("GET /api/v1/projects/{projectId}/tmux", h.tmuxStatus)
 	mux.HandleFunc("POST /api/v1/projects/{projectId}/tmux/start", h.tmuxStart)
@@ -176,6 +178,13 @@ func (h *Handler) listProjects(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, err)
 		return
+	}
+	tmuxSessions := h.tmux.ListRunningSessions(r.Context())
+	for i := range projects {
+		if wins, ok := tmuxSessions[tmux.SessionName(projects[i].Slug)]; ok {
+			projects[i].TmuxRunning = true
+			projects[i].TmuxActiveWindows = wins
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"projects": projects})
 }
@@ -421,6 +430,53 @@ func (h *Handler) detachSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"session": sess})
+}
+
+func (h *Handler) detachAllProjectSessions(w http.ResponseWriter, r *http.Request) {
+	proj, err := h.svc.ResolveProject(r.Context(), r.PathValue("projectId"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var body struct {
+		StopTmux bool  `json:"stop_tmux"`
+		Force    *bool `json:"force"`
+	}
+	if err := decodeJSON(r, &body); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, fmt.Errorf("%w: %v", domain.ErrInvalidInput, err))
+		return
+	}
+
+	tmuxStopped := false
+	var tmuxErrMsg string
+	if body.StopTmux {
+		force := true
+		if body.Force != nil {
+			force = *body.Force
+		}
+		roles, _ := h.svc.ListRoles(r.Context(), proj.ID)
+		hasHistory, _ := h.svc.RoleSessionHistoryMap(r.Context(), proj.ID)
+		if _, stopErr := h.tmux.StopAll(r.Context(), proj, roles, hasHistory, force); stopErr == nil {
+			tmuxStopped = true
+			h.publishTmuxUpdated(proj.ID, fmt.Sprintf("tmux stop all (force=%v)", force))
+		} else {
+			tmuxErrMsg = stopErr.Error()
+		}
+	}
+
+	detached, err := h.svc.DetachProjectSessions(r.Context(), proj.ID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	resp := map[string]any{
+		"detached":     detached,
+		"tmux_stopped": tmuxStopped,
+	}
+	if tmuxErrMsg != "" {
+		resp["tmux_error"] = tmuxErrMsg
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (h *Handler) getDAG(w http.ResponseWriter, r *http.Request) {

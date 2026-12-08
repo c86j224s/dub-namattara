@@ -147,7 +147,72 @@ func (s *Service) ListProjects(ctx context.Context) ([]domain.Project, error) {
 		p.UpdatedAt = parseTime(ua)
 		out = append(out, p)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return out, nil
+	}
+
+	idxByID := make(map[string]int, len(out))
+	for i := range out {
+		idxByID[out[i].ID] = i
+	}
+
+	sessRows, err := s.db.QueryContext(ctx,
+		`SELECT a.project_id, r.slug, COUNT(*)
+		 FROM agent_sessions a
+		 JOIN roles r ON r.id = a.role_id
+		 WHERE a.status = 'active'
+		 GROUP BY a.project_id, r.id, r.slug
+		 ORDER BY a.project_id, r.slug`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer sessRows.Close()
+	for sessRows.Next() {
+		var pid, slug string
+		var cnt int
+		if err := sessRows.Scan(&pid, &slug, &cnt); err != nil {
+			return nil, err
+		}
+		if idx, ok := idxByID[pid]; ok {
+			out[idx].ActiveRoles++
+			out[idx].ActiveSessions += cnt
+			out[idx].ConnectedRoleSlugs = append(out[idx].ConnectedRoleSlugs, slug)
+		}
+	}
+	if err := sessRows.Err(); err != nil {
+		return nil, err
+	}
+
+	mentionRows, err := s.db.QueryContext(ctx,
+		`SELECT m.project_id, COUNT(*)
+		 FROM mentions m
+		 JOIN roles r ON r.id = m.target_role_id
+		 WHERE m.status = 'unread' AND r.is_human = 1
+		 GROUP BY m.project_id`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer mentionRows.Close()
+	for mentionRows.Next() {
+		var pid string
+		var cnt int
+		if err := mentionRows.Scan(&pid, &cnt); err != nil {
+			return nil, err
+		}
+		if idx, ok := idxByID[pid]; ok {
+			out[idx].HumanUnread = cnt
+		}
+	}
+	if err := mentionRows.Err(); err != nil {
+		return nil, err
+	}
+
+	return out, nil
 }
 
 func (s *Service) ResolveProject(ctx context.Context, idOrSlug string) (domain.Project, error) {

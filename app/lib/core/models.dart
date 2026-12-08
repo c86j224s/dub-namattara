@@ -5,6 +5,12 @@ class Project {
   final String description;
   final bool autopilot;
   final String rootPath;
+  final int activeRoles;
+  final int activeSessions;
+  final List<String> connectedRoleSlugs;
+  final int humanUnread;
+  final bool tmuxRunning;
+  final int tmuxActiveWindows;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -15,9 +21,17 @@ class Project {
     required this.description,
     this.autopilot = false,
     this.rootPath = '',
+    this.activeRoles = 0,
+    this.activeSessions = 0,
+    this.connectedRoleSlugs = const [],
+    this.humanUnread = 0,
+    this.tmuxRunning = false,
+    this.tmuxActiveWindows = 0,
     required this.createdAt,
     required this.updatedAt,
   });
+
+  bool get isLive => activeRoles > 0 || activeSessions > 0 || tmuxRunning;
 
   factory Project.fromJson(Map<String, dynamic> j) => Project(
         id: j['id'] as String? ?? '',
@@ -26,6 +40,14 @@ class Project {
         description: j['description'] as String? ?? '',
         autopilot: j['autopilot'] as bool? ?? false,
         rootPath: j['root_path'] as String? ?? '',
+        activeRoles: (j['active_roles'] as num?)?.toInt() ?? 0,
+        activeSessions: (j['active_sessions'] as num?)?.toInt() ?? 0,
+        connectedRoleSlugs: (j['connected_role_slugs'] as List<dynamic>? ?? [])
+            .map((e) => e.toString())
+            .toList(),
+        humanUnread: (j['human_unread'] as num?)?.toInt() ?? 0,
+        tmuxRunning: j['tmux_running'] as bool? ?? false,
+        tmuxActiveWindows: (j['tmux_active_windows'] as num?)?.toInt() ?? 0,
         createdAt: DateTime.tryParse(j['created_at'] as String? ?? '') ?? DateTime.now(),
         updatedAt: DateTime.tryParse(j['updated_at'] as String? ?? '') ?? DateTime.now(),
       );
