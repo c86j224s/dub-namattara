@@ -517,6 +517,7 @@ func (h *Handler) upsertDAGNode(w http.ResponseWriter, r *http.Request) {
 		GoalID           string   `json:"goal_id"`
 		DependsOn        []string `json:"depends_on"`
 		SpawnedFrom      []string `json:"spawned_from"`
+		HandoffFrom      []string `json:"handoff_from"`
 		ExpectedRevision int      `json:"expected_revision"`
 		ActorRole        string   `json:"actor_role"`
 	}
@@ -536,6 +537,7 @@ func (h *Handler) upsertDAGNode(w http.ResponseWriter, r *http.Request) {
 		GoalID:           body.GoalID,
 		DependsOn:        body.DependsOn,
 		SpawnedFrom:      body.SpawnedFrom,
+		HandoffFrom:      body.HandoffFrom,
 		ExpectedRevision: body.ExpectedRevision,
 		ActorRoleID:      h.actorRoleID(r, proj.ID, body.ActorRole),
 	})

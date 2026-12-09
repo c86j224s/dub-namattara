@@ -21,6 +21,7 @@ import (
 	mcpserver "dub-namattara/server/internal/mcp"
 	"dub-namattara/server/internal/service"
 	"dub-namattara/server/internal/store/sqlite"
+	"dub-namattara/server/internal/tmux"
 )
 
 func main() {
@@ -47,8 +48,20 @@ func main() {
 	} else if cleaned > 0 {
 		slog.Info("detached stale sessions from previous run", "count", cleaned)
 	}
-	mcpHandler := mcpserver.New(svc)
-	apiHandler := api.NewRouter(svc, hub, api.WithMCPBaseURL(localMCPBaseURL(*addr)))
+	mcpURL := localMCPBaseURL(*addr)
+	tmuxMgr := tmux.NewManager(mcpURL)
+	mcpHandler := mcpserver.New(
+		svc,
+		mcpserver.WithTmuxManager(tmuxMgr),
+		mcpserver.WithEventHub(hub),
+		mcpserver.WithMCPBaseURL(mcpURL),
+	)
+	apiHandler := api.NewRouter(
+		svc,
+		hub,
+		api.WithMCPBaseURL(mcpURL),
+		api.WithTmuxManager(tmuxMgr),
+	)
 
 	root := http.NewServeMux()
 	root.Handle("/mcp", mcpHandler)

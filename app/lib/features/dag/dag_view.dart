@@ -132,7 +132,35 @@ class _DagViewState extends ConsumerState<DagView> {
             ),
           ],
         ),
-        if (!_graphMode)
+        if (_graphMode)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 7),
+            decoration: const BoxDecoration(
+              color: AppTheme.surface,
+              border: Border(bottom: BorderSide(color: AppTheme.border)),
+            ),
+            child: const Wrap(
+              spacing: 18,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                _DagLegendItem(
+                  relation: 'depends_on',
+                  detail: 'depends_on · blocks until done',
+                ),
+                _DagLegendItem(
+                  relation: 'spawned_from',
+                  detail: 'spawned_from · derived (parallel)',
+                ),
+                _DagLegendItem(
+                  relation: 'handoff',
+                  detail: 'handoff · artifact handoff (parallel)',
+                ),
+              ],
+            ),
+          )
+        else
           Container(
             width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
@@ -339,7 +367,8 @@ class _DagViewState extends ConsumerState<DagView> {
                           decoration: const InputDecoration(labelText: 'Link Type'),
                           items: const [
                             DropdownMenuItem(value: 'depends_on', child: Text('depends_on (Blocks until prior task is done)')),
-                            DropdownMenuItem(value: 'spawned_from', child: Text('spawned_from (Follow-up / parallel, non-blocking)')),
+                            DropdownMenuItem(value: 'spawned_from', child: Text('spawned_from (Derived / follow-up, parallel)')),
+                            DropdownMenuItem(value: 'handoff', child: Text('handoff (Intermediate artifact handoff, parallel)')),
                           ],
                           onChanged: (v) => setS(() => linkRel = v ?? 'depends_on'),
                         ),
@@ -370,6 +399,9 @@ class _DagViewState extends ConsumerState<DagView> {
                 ? [selectedPriorTaskId]
                 : null,
             spawnedFrom: (existing == null && kind == 'task' && selectedPriorTaskId.isNotEmpty && linkRel == 'spawned_from')
+                ? [selectedPriorTaskId]
+                : null,
+            handoffFrom: (existing == null && kind == 'task' && selectedPriorTaskId.isNotEmpty && linkRel == 'handoff')
                 ? [selectedPriorTaskId]
                 : null,
           );
@@ -404,7 +436,8 @@ class _DagViewState extends ConsumerState<DagView> {
                   decoration: const InputDecoration(labelText: 'Relation'),
                   items: const [
                     DropdownMenuItem(value: 'depends_on', child: Text('depends_on (From waits for To)')),
-                    DropdownMenuItem(value: 'spawned_from', child: Text('spawned_from (From follows To, non-blocking)')),
+                    DropdownMenuItem(value: 'spawned_from', child: Text('spawned_from (From derived from To, parallel)')),
+                    DropdownMenuItem(value: 'handoff', child: Text('handoff (From receives artifact from To, parallel)')),
                     DropdownMenuItem(value: 'parent_of', child: Text('parent_of (From contains To)')),
                   ],
                   onChanged: (v) => setS(() => rel = v ?? 'depends_on'),
@@ -468,7 +501,7 @@ List<_GoalLane> _partitionGoalLanes(DAGData data) {
   for (final e in data.edges) {
     if (e.relation == 'parent_of') {
       parentChildren.putIfAbsent(e.fromNodeId, () => []).add(e.toNodeId);
-    } else if (e.relation == 'depends_on' || e.relation == 'spawned_from') {
+    } else if (e.relation == 'depends_on' || e.relation == 'spawned_from' || e.relation == 'handoff') {
       final fromNode = nodeById[e.fromNodeId];
       final toNode = nodeById[e.toNodeId];
       if (fromNode != null && toNode != null && fromNode.kind != 'goal' && toNode.kind != 'goal') {
@@ -748,7 +781,133 @@ class _DagSwimlanesView extends StatelessWidget {
   }
 }
 
-bool _isBackPointerRelation(String rel) => rel == 'depends_on' || rel == 'spawned_from';
+bool _isBackPointerRelation(String rel) => rel == 'depends_on' || rel == 'spawned_from' || rel == 'handoff';
+
+class _DagEdgeStyle {
+  final String label;
+  final Color color;
+  final Color pillColor;
+  final Color activeColor;
+
+  const _DagEdgeStyle({
+    required this.label,
+    required this.color,
+    required this.pillColor,
+    required this.activeColor,
+  });
+}
+
+_DagEdgeStyle _dagEdgeStyle(String relation) {
+  switch (relation) {
+    case 'spawned_from':
+      return const _DagEdgeStyle(
+        label: 'derived',
+        color: Color(0xFFA855F7),
+        pillColor: Color(0xFFD8B4FE),
+        activeColor: Color(0xFFD8B4FE),
+      );
+    case 'handoff':
+      return const _DagEdgeStyle(
+        label: 'handoff',
+        color: Color(0xFF14B8A6),
+        pillColor: Color(0xFF5EEAD4),
+        activeColor: Color(0xFF2DD4BF),
+      );
+    case 'parent_of':
+      return const _DagEdgeStyle(
+        label: 'parent',
+        color: AppTheme.accent,
+        pillColor: Color(0xFFC7D2FE),
+        activeColor: AppTheme.accent,
+      );
+    case 'depends_on':
+    default:
+      return const _DagEdgeStyle(
+        label: 'waits',
+        color: AppTheme.cyan,
+        pillColor: Color(0xFF67E8F9),
+        activeColor: Color(0xFFFBBF24),
+      );
+  }
+}
+
+class _DagLegendItem extends StatelessWidget {
+  final String relation;
+  final String detail;
+
+  const _DagLegendItem({
+    required this.relation,
+    required this.detail,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final style = _dagEdgeStyle(relation);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(
+          width: 24,
+          height: 10,
+          child: CustomPaint(painter: _LegendSwatchPainter(relation: relation, color: style.color)),
+        ),
+        const SizedBox(width: 6),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+          decoration: BoxDecoration(
+            color: style.color.withValues(alpha: 0.14),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: style.color.withValues(alpha: 0.65)),
+          ),
+          child: Text(
+            style.label,
+            style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: style.pillColor),
+          ),
+        ),
+        const SizedBox(width: 6),
+        Text(detail, style: const TextStyle(fontSize: 11, color: Colors.white60)),
+      ],
+    );
+  }
+}
+
+class _LegendSwatchPainter extends CustomPainter {
+  final String relation;
+  final Color color;
+
+  const _LegendSwatchPainter({required this.relation, required this.color});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final y = size.height * 0.5;
+    if (relation == 'spawned_from') {
+      final dotPaint = Paint()
+        ..color = color
+        ..style = PaintingStyle.fill;
+      for (double x = 2; x <= size.width - 7; x += 6) {
+        canvas.drawCircle(Offset(x, y), 1.6, dotPaint);
+      }
+    } else if (relation == 'handoff') {
+      final p = Paint()
+        ..color = color
+        ..strokeWidth = 2.0
+        ..strokeCap = StrokeCap.round;
+      canvas.drawLine(Offset(1, y), Offset(7, y), p);
+      canvas.drawLine(Offset(11, y), Offset(16, y), p);
+    } else {
+      final p = Paint()
+        ..color = color
+        ..strokeWidth = 2.0
+        ..strokeCap = StrokeCap.round;
+      canvas.drawLine(Offset(1, y), Offset(size.width - 5, y), p);
+    }
+    _drawDagArrowHead(canvas, Offset(size.width, y), color);
+  }
+
+  @override
+  bool shouldRepaint(covariant _LegendSwatchPainter oldDelegate) =>
+      oldDelegate.relation != relation || oldDelegate.color != color;
+}
 
 class _DagTaskCard extends StatelessWidget {
   final DAGNode node;
@@ -864,19 +1023,23 @@ class _DagTaskCard extends StatelessWidget {
 
 class _StaticEdgeRender {
   final Path path;
+  final Path? dashedPath;
   final Offset p1;
   final Offset p2;
-  final bool isSpawnedFrom;
+  final String relation;
   final bool isActiveDep;
   final List<Offset> staticDots;
+  final Offset labelPos;
 
   const _StaticEdgeRender({
     required this.path,
+    this.dashedPath,
     required this.p1,
     required this.p2,
-    required this.isSpawnedFrom,
+    required this.relation,
     required this.isActiveDep,
     this.staticDots = const [],
+    required this.labelPos,
   });
 }
 
@@ -930,7 +1093,7 @@ class _LaneGraphCanvas extends StatefulWidget {
 class _LaneGraphCanvasState extends State<_LaneGraphCanvas> with SingleTickerProviderStateMixin {
   static const double _cardW = 228.0;
   static const double _cardH = 98.0;
-  static const double _colGap = 72.0;
+  static const double _colGap = 104.0;
   static const double _colStep = _cardW + _colGap;
   static const double _rowGap = 44.0;
   static const double _rowStep = _cardH + _rowGap;
@@ -1100,6 +1263,14 @@ class _LaneGraphCanvasState extends State<_LaneGraphCanvas> with SingleTickerPro
                                   ),
                                 ),
                               ),
+                            IgnorePointer(
+                              child: RepaintBoundary(
+                                child: CustomPaint(
+                                  size: Size(_routed.width, _routed.height),
+                                  painter: _EdgeLabelPainter(edges: _routed.staticEdges),
+                                ),
+                              ),
+                            ),
                             for (final n in widget.tasks)
                               Positioned(
                                 left: _routed.positions[n.id]?.dx ?? _padLeft,
@@ -1245,6 +1416,39 @@ class _LaneGraphCanvasState extends State<_LaneGraphCanvas> with SingleTickerPro
     return path;
   }
 
+  static Path _buildDashedPath(Path path, double dashLen, double gapLen) {
+    final out = Path();
+    final step = dashLen + gapLen;
+    for (final metric in path.computeMetrics()) {
+      final total = metric.length;
+      for (double d = 0.0; d < total; d += step) {
+        final end = math.min(d + dashLen, total);
+        if (end > d + 0.5) {
+          out.addPath(metric.extractPath(d, end), Offset.zero);
+        }
+      }
+    }
+    return out;
+  }
+
+  static Offset? _pointAtFraction(Path path, double fraction) {
+    final metrics = path.computeMetrics().toList();
+    if (metrics.isEmpty) return null;
+    double total = 0.0;
+    for (final m in metrics) {
+      total += m.length;
+    }
+    if (total <= 0.0) return null;
+    double target = total * fraction.clamp(0.05, 0.95);
+    for (final m in metrics) {
+      if (target <= m.length) {
+        return m.getTangentForOffset(target)?.position;
+      }
+      target -= m.length;
+    }
+    return metrics.last.getTangentForOffset(metrics.last.length)?.position;
+  }
+
   static List<Offset> _samplePathPoints(Path path, double spacing) {
     final out = <Offset>[];
     for (final metric in path.computeMetrics()) {
@@ -1295,6 +1499,9 @@ class _LaneGraphCanvasState extends State<_LaneGraphCanvas> with SingleTickerPro
     final cardRects = [
       for (final pos in positions.values) Rect.fromLTWH(pos.dx, pos.dy, _cardW, _cardH).inflate(8.0),
     ];
+    final labelGuardRects = [
+      for (final pos in positions.values) Rect.fromLTWH(pos.dx, pos.dy, _cardW, _cardH).inflate(20.0),
+    ];
 
     bool horizontalClear(double x1, double x2, double y) {
       final minX = math.min(x1, x2) + 2.0;
@@ -1321,7 +1528,7 @@ class _LaneGraphCanvasState extends State<_LaneGraphCanvas> with SingleTickerPro
       int startCol,
       int endCol,
       bool isActiveDep,
-      bool isSpawnedFrom,
+      String relation,
     })>[];
 
     for (final e in edges) {
@@ -1341,7 +1548,7 @@ class _LaneGraphCanvasState extends State<_LaneGraphCanvas> with SingleTickerPro
         startCol: startCoord.col,
         endCol: endCoord.col,
         isActiveDep: nodeById[endId]?.status == 'in_progress',
-        isSpawnedFrom: e.relation == 'spawned_from',
+        relation: e.relation,
       ));
     }
 
@@ -1375,6 +1582,23 @@ class _LaneGraphCanvasState extends State<_LaneGraphCanvas> with SingleTickerPro
     final corridorSlots = <int, int>{};
     final staticEdges = <_StaticEdgeRender>[];
     final activeTracks = <_ActiveDotTrack>[];
+    final placedLabels = <Offset>[];
+
+    bool hitsCardGuard(Offset pt) {
+      for (final r in labelGuardRects) {
+        if (r.contains(pt)) return true;
+      }
+      return false;
+    }
+
+    bool hitsPlacedLabel(Offset pt) {
+      for (final other in placedLabels) {
+        if ((other.dx - pt.dx).abs() < 56.0 && (other.dy - pt.dy).abs() < 19.0) {
+          return true;
+        }
+      }
+      return false;
+    }
 
     for (var i = 0; i < directed.length; i++) {
       final d = directed[i];
@@ -1436,18 +1660,44 @@ class _LaneGraphCanvasState extends State<_LaneGraphCanvas> with SingleTickerPro
       waypoints.add(p2);
 
       final path = _buildRoundedPolylinePath(waypoints);
-      final staticDots = (!d.isActiveDep && d.isSpawnedFrom) ? _samplePathPoints(path, 11.0) : const <Offset>[];
+      final staticDots = (!d.isActiveDep && d.relation == 'spawned_from') ? _samplePathPoints(path, 11.0) : const <Offset>[];
+      final dashedPath = (!d.isActiveDep && d.relation == 'handoff') ? _buildDashedPath(path, 7.0, 5.0) : null;
+
+      Offset baseLabel = Offset((p1.dx + p2.dx) * 0.5, (p1.dy + p2.dy) * 0.5);
+      if (waypoints.length == 6) {
+        baseLabel = Offset((waypoints[2].dx + waypoints[3].dx) * 0.5, waypoints[2].dy);
+      } else {
+        baseLabel = _pointAtFraction(path, 0.5) ?? baseLabel;
+      }
+
+      Offset labelPos = baseLabel;
+      final candidates = <Offset>[
+        baseLabel,
+        for (final f in const [0.38, 0.62, 0.28, 0.72]) ?_pointAtFraction(path, f),
+        baseLabel.translate(0, -18),
+        baseLabel.translate(0, 18),
+      ];
+      for (final cand in candidates) {
+        if (!hitsCardGuard(cand) && !hitsPlacedLabel(cand)) {
+          labelPos = cand;
+          break;
+        }
+      }
+      placedLabels.add(labelPos);
+
       staticEdges.add(_StaticEdgeRender(
         path: path,
+        dashedPath: dashedPath,
         p1: p1,
         p2: p2,
-        isSpawnedFrom: d.isSpawnedFrom,
+        relation: d.relation,
         isActiveDep: d.isActiveDep,
         staticDots: staticDots,
+        labelPos: labelPos,
       ));
 
       if (d.isActiveDep) {
-        final dotCol = d.isSpawnedFrom ? const Color(0xFFD8B4FE) : const Color(0xFFFBBF24);
+        final dotCol = _dagEdgeStyle(d.relation).activeColor;
         final track = _buildTrack(path, dotCol);
         if (track != null) activeTracks.add(track);
       }
@@ -1500,6 +1750,20 @@ class _StaticLaneEdgePainter extends CustomPainter {
       ..strokeJoin = StrokeJoin.round
       ..style = PaintingStyle.stroke;
 
+    final handoffGlowPaint = Paint()
+      ..color = const Color(0xFF14B8A6).withValues(alpha: 0.14)
+      ..strokeWidth = 4.2
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..style = PaintingStyle.stroke;
+
+    final handoffDashPaint = Paint()
+      ..color = const Color(0xFF14B8A6).withValues(alpha: 0.72)
+      ..strokeWidth = 1.8
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..style = PaintingStyle.stroke;
+
     final portPaint = Paint()
       ..color = AppTheme.cyan.withValues(alpha: 0.78)
       ..style = PaintingStyle.fill;
@@ -1508,18 +1772,22 @@ class _StaticLaneEdgePainter extends CustomPainter {
       ..color = const Color(0xFFA855F7).withValues(alpha: 0.78)
       ..style = PaintingStyle.fill;
 
+    final handoffPortPaint = Paint()
+      ..color = const Color(0xFF14B8A6).withValues(alpha: 0.85)
+      ..style = PaintingStyle.fill;
+
     final staticDotPaint = Paint()
       ..color = const Color(0xFFA855F7).withValues(alpha: 0.75)
       ..style = PaintingStyle.fill;
 
     for (final item in edges) {
       if (item.isActiveDep) {
-        final activeCol = item.isSpawnedFrom ? const Color(0xFFC084FC) : AppTheme.amber;
+        final activeCol = _dagEdgeStyle(item.relation).activeColor;
         canvas.drawPath(
           item.path,
           Paint()
-            ..color = activeCol.withValues(alpha: 0.18)
-            ..strokeWidth = 1.6
+            ..color = activeCol.withValues(alpha: 0.2)
+            ..strokeWidth = 1.7
             ..strokeCap = StrokeCap.round
             ..strokeJoin = StrokeJoin.round
             ..style = PaintingStyle.stroke,
@@ -1532,13 +1800,18 @@ class _StaticLaneEdgePainter extends CustomPainter {
             ..style = PaintingStyle.fill,
         );
         _drawDagArrowHead(canvas, item.p2, activeCol);
-      } else if (item.isSpawnedFrom) {
+      } else if (item.relation == 'spawned_from') {
         canvas.drawPath(item.path, spawnedGuidePaint);
         for (final pt in item.staticDots) {
           canvas.drawCircle(pt, 1.7, staticDotPaint);
         }
         canvas.drawCircle(item.p1, 2.5, spawnedPortPaint);
         _drawDagArrowHead(canvas, item.p2, const Color(0xFFA855F7).withValues(alpha: 0.85));
+      } else if (item.relation == 'handoff') {
+        canvas.drawPath(item.path, handoffGlowPaint);
+        canvas.drawPath(item.dashedPath ?? item.path, handoffDashPaint);
+        canvas.drawCircle(item.p1, 2.6, handoffPortPaint);
+        _drawDagArrowHead(canvas, item.p2, const Color(0xFF2DD4BF).withValues(alpha: 0.9));
       } else {
         canvas.drawPath(item.path, glowPaint);
         canvas.drawPath(item.path, linePaint);
@@ -1550,6 +1823,60 @@ class _StaticLaneEdgePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _StaticLaneEdgePainter oldDelegate) => !identical(oldDelegate.edges, edges);
+}
+
+class _EdgeLabelPainter extends CustomPainter {
+  final List<_StaticEdgeRender> edges;
+
+  const _EdgeLabelPainter({required this.edges});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bgPaint = Paint()
+      ..color = AppTheme.surface.withValues(alpha: 0.94)
+      ..style = PaintingStyle.fill;
+
+    for (final item in edges) {
+      final style = _dagEdgeStyle(item.relation);
+      final col = item.isActiveDep ? style.activeColor : style.color;
+      final textColor = item.isActiveDep ? style.activeColor : style.pillColor;
+
+      final tp = TextPainter(
+        text: TextSpan(
+          text: style.label,
+          style: TextStyle(
+            fontSize: 9.5,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.25,
+            color: textColor,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+
+      const padX = 6.0;
+      const padY = 2.0;
+      final w = tp.width + padX * 2;
+      final h = tp.height + padY * 2;
+      final cx = item.labelPos.dx.clamp(w * 0.5 + 4.0, math.max(w * 0.5 + 4.0, size.width - w * 0.5 - 4.0)).toDouble();
+      final cy = item.labelPos.dy.clamp(h * 0.5 + 2.0, math.max(h * 0.5 + 2.0, size.height - h * 0.5 - 2.0)).toDouble();
+      final rect = Rect.fromCenter(center: Offset(cx, cy), width: w, height: h);
+      final rrect = RRect.fromRectAndRadius(rect, const Radius.circular(999));
+
+      canvas.drawRRect(rrect, bgPaint);
+      canvas.drawRRect(
+        rrect,
+        Paint()
+          ..color = col.withValues(alpha: item.isActiveDep ? 0.9 : 0.72)
+          ..strokeWidth = 1.0
+          ..style = PaintingStyle.stroke,
+      );
+      tp.paint(canvas, Offset(rect.left + padX, rect.top + padY));
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _EdgeLabelPainter oldDelegate) => !identical(oldDelegate.edges, edges);
 }
 
 class _ActiveDotFlowPainter extends CustomPainter {
@@ -1848,24 +2175,29 @@ class _DagDetailDrawer extends ConsumerWidget {
             const Text('Edges', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12, color: Colors.white60)),
             const SizedBox(height: 4),
             for (final e in relatedEdges)
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      e.fromNodeId == node.id ? '-> ${e.relation}: ${titleOf(e.toNodeId)}' : '<- ${e.relation}: ${titleOf(e.fromNodeId)}',
-                      style: const TextStyle(fontSize: 12),
-                      overflow: TextOverflow.ellipsis,
+              Builder(builder: (context) {
+                final style = _dagEdgeStyle(e.relation);
+                return Row(
+                  children: [
+                    StatusBadge(label: style.label, color: style.color),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        e.fromNodeId == node.id ? '-> ${titleOf(e.toNodeId)}' : '<- ${titleOf(e.fromNodeId)}',
+                        style: const TextStyle(fontSize: 12),
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.delete_outline, size: 15),
-                    onPressed: () async {
-                      await ref.read(apiClientProvider).removeDAGEdge(projectId, e.id);
-                      onChanged();
-                    },
-                  ),
-                ],
-              ),
+                    IconButton(
+                      icon: const Icon(Icons.delete_outline, size: 15),
+                      onPressed: () async {
+                        await ref.read(apiClientProvider).removeDAGEdge(projectId, e.id);
+                        onChanged();
+                      },
+                    ),
+                  ],
+                );
+              }),
             const Divider(height: 16),
           ],
           const Text('Work Logs', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),

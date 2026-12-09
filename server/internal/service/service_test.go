@@ -887,3 +887,69 @@ func TestLongKoreanBlackboardMentionNotTruncated(t *testing.T) {
 		t.Fatalf("expected recovered full post text %q, got %q", post.Title+"\n"+longBody, recovered.Mentions[0].Message)
 	}
 }
+
+func TestDAGHandoffNonBlockingAndDetachRoleSessions(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := newTestService(t)
+
+	proj, _, err := svc.CreateProject(ctx, service.CreateProjectInput{Slug: "handoff-proj", Name: "Handoff Project"})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	_, _, sessCore, err := svc.AttachSession(ctx, service.AttachSessionInput{
+		Project: proj.ID, Role: "backend", ClientType: "codex", AutoCreate: true,
+	})
+	if err != nil {
+		t.Fatalf("AttachSession(backend): %v", err)
+	}
+	_, _, sessQA, err := svc.AttachSession(ctx, service.AttachSessionInput{
+		Project: proj.ID, Role: "qa", ClientType: "claude_code", AutoCreate: true,
+	})
+	if err != nil {
+		t.Fatalf("AttachSession(qa): %v", err)
+	}
+
+	reqNode, err := svc.UpsertDAGNode(ctx, service.UpsertDAGNodeInput{
+		ProjectID: proj.ID, Kind: domain.DAGKindTask, Title: "API Requirements", Status: domain.DAGStatusDone, ActorSessionID: sessCore.ID,
+	})
+	if err != nil {
+		t.Fatalf("create reqNode: %v", err)
+	}
+	coreNode, err := svc.UpsertDAGNode(ctx, service.UpsertDAGNodeInput{
+		ProjectID: proj.ID, Kind: domain.DAGKindTask, Title: "Core Engine", Status: domain.DAGStatusInProgress,
+		SpawnedFrom: []string{reqNode.ID}, ActorSessionID: sessCore.ID,
+	})
+	if err != nil {
+		t.Fatalf("create coreNode: %v", err)
+	}
+
+	// QA starts with a handoff from in_progress Core -> must become ready immediately (non-blocking).
+	qaNode, err := svc.UpsertDAGNode(ctx, service.UpsertDAGNodeInput{
+		ProjectID: proj.ID, Kind: domain.DAGKindTask, Title: "QA Harness", Status: domain.DAGStatusTodo,
+		HandoffFrom: []string{coreNode.ID}, ActorSessionID: sessQA.ID,
+	})
+	if err != nil {
+		t.Fatalf("create qaNode: %v", err)
+	}
+	if qaNode.Status != domain.DAGStatusReady {
+		t.Fatalf("expected non-blocking handoff task to transition to ready, got %s", qaNode.Status)
+	}
+
+	// Reverse handoff edge would form a cycle and must be rejected.
+	if _, err := svc.AddDAGEdge(ctx, proj.ID, coreNode.ID, qaNode.ID, domain.DAGRelHandoff, "", sessCore.ID); !errors.Is(err, domain.ErrCycleDetected) {
+		t.Fatalf("expected ErrCycleDetected on reverse handoff edge, got %v", err)
+	}
+
+	// DetachRoleSessions detaches only @backend without disturbing @qa.
+	beRole, _ := svc.GetRole(ctx, proj.ID, "backend")
+	qaRole, _ := svc.GetRole(ctx, proj.ID, "qa")
+	detached, err := svc.DetachRoleSessions(ctx, proj.ID, beRole.ID, "", sessQA.ID, "stale session")
+	if err != nil || detached != 1 {
+		t.Fatalf("expected DetachRoleSessions=1, got %d err=%v", detached, err)
+	}
+	beActive, _ := svc.ListSessions(ctx, proj.ID, beRole.ID, true)
+	qaActive, _ := svc.ListSessions(ctx, proj.ID, qaRole.ID, true)
+	if len(beActive) != 0 || len(qaActive) != 1 {
+		t.Fatalf("expected 0 active @backend and 1 active @qa sessions, got be=%d qa=%d", len(beActive), len(qaActive))
+	}
+}

@@ -13,7 +13,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"dub-namattara/server/internal/domain"
+	"dub-namattara/server/internal/events"
 	"dub-namattara/server/internal/service"
+	"dub-namattara/server/internal/tmux"
 )
 
 type connectHints struct {
@@ -39,12 +41,52 @@ type sessionState struct {
 }
 
 type Server struct {
-	svc     *service.Service
-	handler *mcp.StreamableHTTPHandler
+	svc        *service.Service
+	hub        *events.Hub
+	tmux       *tmux.Manager
+	mcpBaseURL string
+	handler    *mcp.StreamableHTTPHandler
 }
 
-func New(svc *service.Service) *Server {
-	s := &Server{svc: svc}
+type Option func(*Server)
+
+func WithTmuxManager(mgr *tmux.Manager) Option {
+	return func(s *Server) {
+		if mgr != nil {
+			s.tmux = mgr
+		}
+	}
+}
+
+func WithEventHub(hub *events.Hub) Option {
+	return func(s *Server) {
+		if hub != nil {
+			s.hub = hub
+		}
+	}
+}
+
+func WithMCPBaseURL(rawURL string) Option {
+	return func(s *Server) {
+		if strings.TrimSpace(rawURL) != "" {
+			s.mcpBaseURL = strings.TrimSpace(rawURL)
+		}
+	}
+}
+
+func New(svc *service.Service, opts ...Option) *Server {
+	s := &Server{
+		svc:        svc,
+		mcpBaseURL: "http://127.0.0.1:8787/mcp",
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	if s.tmux == nil {
+		s.tmux = tmux.NewManager(s.mcpBaseURL)
+	}
 	s.handler = mcp.NewStreamableHTTPHandler(func(req *http.Request) *mcp.Server {
 		hints := extractHints(req)
 		return s.newBoundMCPServer(hints)
@@ -53,6 +95,21 @@ func New(svc *service.Service) *Server {
 		StreamKeepAlive: 15 * time.Second,
 	})
 	return s
+}
+
+func (s *Server) publishTmuxUpdated(projectID, summary string) {
+	if s.hub == nil || strings.TrimSpace(projectID) == "" {
+		return
+	}
+	s.hub.Publish(domain.ActivityEvent{
+		ID:         fmt.Sprintf("tmux-%d", time.Now().UnixNano()),
+		ProjectID:  projectID,
+		Action:     "tmux.updated",
+		TargetType: "tmux",
+		TargetID:   projectID,
+		Summary:    summary,
+		CreatedAt:  time.Now().UTC(),
+	})
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -167,7 +224,7 @@ func (s *Server) newBoundMCPServer(hints connectHints) *mcp.Server {
 			"- Inner-loop worker roles (@backend, @frontend, @qa, etc.): do NOT stop or go idle after finishing a task while the session stays open and no new user instruction is given; continuously monitor via inbox_wait(timeout_seconds=120) (or your host's 2-minute schedule/timer), staying completely silent to the user when nothing arrives. " +
 			"- Outer-loop / interactive CLI sessions (@chief, or any raw Claude Code/Codex session conversing directly with the user): stay INTERACTIVE (on-demand) by default — complete the user's request and immediately return control to the prompt so the user can freely use native CLI harnesses. Only enter a continuous inbox_wait loop when the user explicitly requests monitoring/autopilot mode or when running as a dedicated background loop. " +
 			"5) List/search tools return compact previews by default; use dag_node_get or knowledge_get when you need full content or work logs. " +
-			"6) DAG GRAPH HYGIENE: When creating a task during ongoing work, attach it to its goal via goal_id AND connect it to the prior/originating task in the same dag_node_upsert call using depends_on (if blocked until prior completes) or spawned_from (if discovered from prior work but immediately runnable in parallel). Avoid leaving newly discovered tasks unlinked. " +
+			"6) DAG GRAPH HYGIENE: When creating a task during ongoing work, attach it to its goal via goal_id AND connect it to the prior/originating task in the same dag_node_upsert call using depends_on (blocking wait until prior completes), spawned_from (non-blocking derivation/follow-up, e.g. design derived from requirements), or handoff_from / relation='handoff' (non-blocking intermediate artifact/interface handoff enabling parallel start, e.g. Core hands off API to QA while Core continues). Avoid leaving newly discovered tasks unlinked. " +
 			"7) KNOWLEDGE vs WORKLOG vs BLACKBOARD: " +
 			"- WorkLog (work_log_add): ephemeral per-task progress, handoffs, blockers, and artifacts. " +
 			"- Blackboard (blackboard_post): live team announcements, cross-role discussions, and pinned active rules. " +
@@ -177,7 +234,8 @@ func (s *Server) newBoundMCPServer(hints connectHints) *mcp.Server {
 			"8) CHIEF / OUTER-LOOP DELEGATION & AUTOPILOT: @chief is the outer-loop coordinator and human delegate. " +
 			"Use inbox_list(role='human', status='unread') to inspect @human's inbox without prematurely marking mentions read. " +
 			"When instructed by the user (e.g. 'brief my mentions', 'approve #1, hold #2, mark the rest read') OR when project autopilot=true and the decision fits within pinned Blackboard/Knowledge guardrails, use inbox_update (single mention_id with reply prefixed '[via @chief]', or bulk all_unread_for_role='human' / mention_ids) to handle @human's mentions: mark approved/handled/FYI-read items as status='resolved' (DONE), and use status='acked' (ACKED) ONLY for items put on hold or still awaiting follow-up. " +
-			"When autopilot=false (Supervised mode), never auto-approve irreversible or high-impact decisions on @human's behalf — escalate them to @human.",
+			"When autopilot=false (Supervised mode), never auto-approve irreversible or high-impact decisions on @human's behalf — escalate them to @human. " +
+			"For worker connection recovery: if a worker appears disconnected, unresponsive, or blocked by a stale active session lock, call role_health(role=..., include_logs=true) first to inspect active_session idle time, last_tool, and tmux pane status/logs. Prefer preserving running work via role_recover(role=..., action='detach_stale') when the tmux worker is still running, or role_recover(role=..., action='resume') when the window exited/is offline; escalate to role_recover(role=..., action='force_kill_resume') ONLY when tmux logs confirm the agent is hung, dead, or unrecoverable.",
 	})
 	s.registerTools(srv, state)
 	return srv

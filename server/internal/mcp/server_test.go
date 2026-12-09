@@ -3,10 +3,12 @@ package mcpserver_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	mcpserver "dub-namattara/server/internal/mcp"
 	"dub-namattara/server/internal/service"
 	"dub-namattara/server/internal/store/sqlite"
+	"dub-namattara/server/internal/tmux"
 )
 
 type handlerRoundTripper struct {
@@ -95,13 +98,13 @@ func TestStreamableHTTPMultiAgentFlow(t *testing.T) {
 	claude := connect("claude-code", baseURL+"?project=alpha&role=frontend&client=claude-code&label=claude-2")
 	agy := connect("antigravity", baseURL+"?project=alpha&role=architect&client=antigravity&label=agy-arch")
 
-	// Verify all 25 tools are registered
+	// Verify all 27 tools are registered
 	toolsRes, err := codex.ListTools(ctx, nil)
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
 	}
-	if len(toolsRes.Tools) != 25 {
-		t.Fatalf("expected 25 MCP tools, got %d", len(toolsRes.Tools))
+	if len(toolsRes.Tools) != 27 {
+		t.Fatalf("expected 27 MCP tools, got %d", len(toolsRes.Tools))
 	}
 
 	// Codex creates a DAG node & knowledge node (auto-attaches on first tool call)
@@ -574,5 +577,228 @@ func TestMCPSingleActiveSessionPerRoleRejectsDuplicate(t *testing.T) {
 	att := callToolJSON(t, agent3, "role_attach", map[string]any{"role": "backend"})
 	if att["attached"] != true {
 		t.Fatalf("expected agent3 to attach to @backend after agent1 detach, got %+v", att)
+	}
+}
+
+type fakeTmuxPane struct {
+	dead    bool
+	command string
+	pid     string
+}
+
+type fakeTmuxRunner struct {
+	mu             sync.Mutex
+	sessionRunning bool
+	windows        map[string]fakeTmuxPane
+	calls          [][]string
+	captureText    string
+}
+
+func (r *fakeTmuxRunner) LookPath(file string) (string, error) {
+	return "/opt/homebrew/bin/" + file, nil
+}
+
+func (r *fakeTmuxRunner) Run(_ context.Context, _ string, args ...string) (string, string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, append([]string(nil), args...))
+	if len(args) == 0 {
+		return "", "missing subcommand", errors.New("missing subcommand")
+	}
+	flagVal := func(flag string) string {
+		for i := 0; i < len(args)-1; i++ {
+			if args[i] == flag {
+				return args[i+1]
+			}
+		}
+		return ""
+	}
+	switch args[0] {
+	case "has-session":
+		if r.sessionRunning {
+			return "", "", nil
+		}
+		return "", "can't find session", errors.New("exit status 1")
+	case "list-windows":
+		if !r.sessionRunning {
+			return "", "can't find session", errors.New("exit status 1")
+		}
+		var lines []string
+		for win, p := range r.windows {
+			deadFlag := "0"
+			exitStr := ""
+			if p.dead {
+				deadFlag = "1"
+				exitStr = "1"
+			}
+			lines = append(lines, strings.Join([]string{win, p.pid, p.command, deadFlag, exitStr}, "\t"))
+		}
+		return strings.Join(lines, "\n") + "\n", "", nil
+	case "new-session":
+		r.sessionRunning = true
+		if r.windows == nil {
+			r.windows = make(map[string]fakeTmuxPane)
+		}
+		r.windows[flagVal("-n")] = fakeTmuxPane{pid: "4001", command: "codex"}
+		return "", "", nil
+	case "set-option":
+		return "", "", nil
+	case "new-window":
+		r.windows[flagVal("-n")] = fakeTmuxPane{pid: "4002", command: "codex"}
+		return "", "", nil
+	case "respawn-window":
+		target := flagVal("-t")
+		parts := strings.Split(target, ":")
+		if len(parts) == 2 {
+			r.windows[parts[1]] = fakeTmuxPane{pid: "4003", command: "codex"}
+		}
+		return "", "", nil
+	case "kill-window":
+		target := flagVal("-t")
+		parts := strings.Split(target, ":")
+		if len(parts) == 2 {
+			delete(r.windows, parts[1])
+		}
+		if len(r.windows) == 0 {
+			r.sessionRunning = false
+		}
+		return "", "", nil
+	case "capture-pane":
+		return r.captureText, "", nil
+	}
+	return "", "", nil
+}
+
+func (r *fakeTmuxRunner) hasCallPrefix(subcmd string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range r.calls {
+		if len(c) > 0 && c[0] == subcmd {
+			return true
+		}
+	}
+	return false
+}
+
+func TestMCPRoleHealthAndRecoverByChief(t *testing.T) {
+	ctx := context.Background()
+	db, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	hub := events.NewHub()
+	svc := service.New(db, hub)
+	runner := &fakeTmuxRunner{
+		sessionRunning: true,
+		windows: map[string]fakeTmuxPane{
+			"backend": {pid: "3001", command: "codex", dead: false},
+		},
+		captureText: "codex listening for inbox mentions...\n",
+	}
+	tmuxMgr := tmux.NewManager("http://localhost:8787/mcp")
+	tmuxMgr.Runner = runner
+
+	mcpSrv := mcpserver.New(
+		svc,
+		mcpserver.WithTmuxManager(tmuxMgr),
+		mcpserver.WithEventHub(hub),
+	)
+	httpClient := &http.Client{Transport: handlerRoundTripper{handler: mcpSrv}}
+
+	connect := func(url, clientName string) *mcp.ClientSession {
+		client := mcp.NewClient(&mcp.Implementation{Name: clientName, Version: "1.0.0"}, nil)
+		cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+			Endpoint:             url,
+			HTTPClient:           httpClient,
+			DisableStandaloneSSE: true,
+		}, nil)
+		if err != nil {
+			t.Fatalf("connect %s: %v", clientName, err)
+		}
+		t.Cleanup(func() { _ = cs.Close() })
+		return cs
+	}
+
+	chief := connect("http://localhost:8787/mcp?project=alpha&role=chief", "claude-code")
+	beOld := connect("http://localhost:8787/mcp?project=alpha&role=backend&client=codex&label=tmux-backend", "codex")
+	_ = callToolJSON(t, chief, "workspace_overview", map[string]any{})
+	_ = callToolJSON(t, beOld, "workspace_overview", map[string]any{})
+
+	// 1. Worker role cannot invoke role_recover
+	workerErrRes, err := beOld.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "role_recover",
+		Arguments: map[string]any{"role": "backend", "action": "detach_stale"},
+	})
+	if err == nil && (workerErrRes == nil || !workerErrRes.IsError) {
+		t.Fatalf("expected role_recover to be denied for non-chief worker role")
+	}
+
+	// 2. Chief inspects role_health with tmux logs
+	healthOut := callToolJSON(t, chief, "role_health", map[string]any{
+		"role":         "backend",
+		"include_logs": true,
+	})
+	rolesList, ok := healthOut["roles"].([]any)
+	if !ok || len(rolesList) != 1 {
+		t.Fatalf("expected 1 role health entry, got %+v", healthOut)
+	}
+	beHealth := rolesList[0].(map[string]any)
+	if beHealth["health"] != "healthy" || beHealth["active_session"] == nil {
+		t.Fatalf("expected @backend healthy with active_session, got %+v", beHealth)
+	}
+	if !strings.Contains(beHealth["logs"].(string), "codex listening") {
+		t.Fatalf("expected captured tmux logs, got %+v", beHealth["logs"])
+	}
+
+	// 3. Staged recovery: detach_stale unlocks DB session WITHOUT killing live tmux window
+	recDetach := callToolJSON(t, chief, "role_recover", map[string]any{
+		"role":   "backend",
+		"action": "detach_stale",
+		"reason": "stream disconnected",
+	})
+	if int(recDetach["detached_sessions"].(float64)) != 1 || recDetach["tmux_action"] != "preserved" {
+		t.Fatalf("unexpected detach_stale output: %+v", recDetach)
+	}
+	if runner.hasCallPrefix("kill-window") {
+		t.Fatalf("detach_stale must not kill the live tmux window")
+	}
+
+	// Reconnected worker can immediately attach again while preserving work
+	beNew := connect("http://localhost:8787/mcp?project=alpha&role=backend&client=codex&label=tmux-backend", "codex")
+	ovNew := callToolJSON(t, beNew, "workspace_overview", map[string]any{})
+	if ovNew["_actor"].(map[string]any)["role"] != "backend" {
+		t.Fatalf("expected reconnected @backend to attach cleanly, got %+v", ovNew)
+	}
+
+	// 4. Escalation: force_kill_resume kills + respawns tmux window and clears stale session lock
+	recKill := callToolJSON(t, chief, "role_recover", map[string]any{
+		"role":   "backend",
+		"action": "force_kill_resume",
+		"reason": "process hung",
+	})
+	if !runner.hasCallPrefix("kill-window") {
+		t.Fatalf("expected force_kill_resume to invoke tmux kill-window")
+	}
+	if !strings.HasPrefix(recKill["tmux_action"].(string), "force_killed_and_") {
+		t.Fatalf("expected force_killed_and_* tmux_action, got %+v", recKill)
+	}
+
+	// 5. dag_node_upsert via MCP accepts handoff_from
+	coreOut := callToolJSON(t, chief, "dag_node_upsert", map[string]any{
+		"kind":   "task",
+		"title":  "Core Module",
+		"status": "in_progress",
+	})
+	coreID := coreOut["node"].(map[string]any)["id"].(string)
+	qaOut := callToolJSON(t, chief, "dag_node_upsert", map[string]any{
+		"kind":         "task",
+		"title":        "QA Parallel Test",
+		"status":       "todo",
+		"handoff_from": []string{coreID},
+	})
+	if qaOut["node"].(map[string]any)["status"] != "ready" {
+		t.Fatalf("expected handoff_from task to be ready while Core is in_progress, got %+v", qaOut)
 	}
 }

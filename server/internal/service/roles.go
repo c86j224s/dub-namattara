@@ -587,3 +587,54 @@ func (s *Service) DetachProjectSessions(ctx context.Context, projectID string) (
 	}
 	return int(n), nil
 }
+
+// DetachRoleSessions marks all active sessions on a single role as detached and records activity.
+func (s *Service) DetachRoleSessions(ctx context.Context, projectID, roleID, actorRoleID, actorSessionID, reason string) (int, error) {
+	nowStr := formatTime(nowUTC())
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE agent_sessions SET status = 'detached', detached_at = ?
+		 WHERE project_id = ? AND role_id = ? AND status = 'active'`,
+		nowStr, projectID, roleID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	if n > 0 {
+		targetSlug := roleID
+		if targetRole, rErr := s.GetRole(ctx, projectID, roleID); rErr == nil {
+			targetSlug = targetRole.Slug
+		}
+		actor, _ := s.resolveActor(ctx, projectID, actorRoleID, actorSessionID)
+		reason = strings.TrimSpace(reason)
+		reasonSuffix := ""
+		if reason != "" {
+			reasonSuffix = fmt.Sprintf(" (%s)", reason)
+		}
+		s.recordActivity(ctx, projectID, actor,
+			"sessions.detached_role", "role", roleID, false,
+			fmt.Sprintf("Detached %d active session(s) on @%s%s", n, targetSlug, reasonSuffix),
+			map[string]any{
+				"target_role_id":   roleID,
+				"target_role_slug": targetSlug,
+				"detached_count":   int(n),
+				"reason":           reason,
+			},
+		)
+	}
+	return int(n), nil
+}
+
+// RecordRoleRecovery records a role recovery action triggered by @chief or @human.
+func (s *Service) RecordRoleRecovery(ctx context.Context, projectID string, targetRole domain.Role, actorRoleID, actorSessionID, action, summary string, meta map[string]any) {
+	actor, _ := s.resolveActor(ctx, projectID, actorRoleID, actorSessionID)
+	payload := map[string]any{
+		"target_role_id":   targetRole.ID,
+		"target_role_slug": targetRole.Slug,
+		"recovery_action":  action,
+	}
+	for k, v := range meta {
+		payload[k] = v
+	}
+	s.recordActivity(ctx, projectID, actor, "role.recovered", "role", targetRole.ID, false, summary, payload)
+}

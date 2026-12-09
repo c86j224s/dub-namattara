@@ -326,6 +326,120 @@ void main() {
 
     expect(find.text('Completed Goal Task'), findsOneWidget);
   });
+
+  testWidgets('DAG Graph shows edge relation legend and renders depends_on, spawned_from, and handoff cleanly', (WidgetTester tester) async {
+    final now = DateTime(2026, 12, 9);
+    final nodes = [
+      DAGNode(
+        id: 'g-1',
+        projectId: 'p-1',
+        kind: 'goal',
+        title: 'Handoff Pipeline',
+        description: '',
+        status: 'in_progress',
+        priority: 1,
+        ownerRoleId: 'r-1',
+        ownerRoleSlug: 'chief',
+        claimedBySessionId: '',
+        revision: 1,
+        updatedAt: now,
+      ),
+      DAGNode(
+        id: 't-req',
+        projectId: 'p-1',
+        kind: 'task',
+        title: 'Requirements',
+        description: '',
+        status: 'done',
+        priority: 1,
+        ownerRoleId: 'r-1',
+        ownerRoleSlug: 'chief',
+        claimedBySessionId: '',
+        revision: 1,
+        updatedAt: now,
+      ),
+      DAGNode(
+        id: 't-design',
+        projectId: 'p-1',
+        kind: 'task',
+        title: 'Design Spec',
+        description: '',
+        status: 'done',
+        priority: 1,
+        ownerRoleId: 'r-2',
+        ownerRoleSlug: 'architect',
+        claimedBySessionId: '',
+        revision: 1,
+        updatedAt: now,
+      ),
+      DAGNode(
+        id: 't-core',
+        projectId: 'p-1',
+        kind: 'task',
+        title: 'Core Impl',
+        description: '',
+        status: 'in_progress',
+        priority: 1,
+        ownerRoleId: 'r-3',
+        ownerRoleSlug: 'backend',
+        claimedBySessionId: '',
+        revision: 1,
+        updatedAt: now,
+      ),
+      DAGNode(
+        id: 't-qa',
+        projectId: 'p-1',
+        kind: 'task',
+        title: 'QA Verification',
+        description: '',
+        status: 'ready',
+        priority: 1,
+        ownerRoleId: 'r-4',
+        ownerRoleSlug: 'qa',
+        claimedBySessionId: '',
+        revision: 1,
+        updatedAt: now,
+      ),
+    ];
+    final edges = [
+      DAGEdge(id: 'e-p1', fromNodeId: 'g-1', toNodeId: 't-req', relation: 'parent_of'),
+      DAGEdge(id: 'e-p2', fromNodeId: 'g-1', toNodeId: 't-design', relation: 'parent_of'),
+      DAGEdge(id: 'e-p3', fromNodeId: 'g-1', toNodeId: 't-core', relation: 'parent_of'),
+      DAGEdge(id: 'e-p4', fromNodeId: 'g-1', toNodeId: 't-qa', relation: 'parent_of'),
+      DAGEdge(id: 'e-spawn', fromNodeId: 't-design', toNodeId: 't-req', relation: 'spawned_from'),
+      DAGEdge(id: 'e-dep', fromNodeId: 't-core', toNodeId: 't-design', relation: 'depends_on'),
+      DAGEdge(id: 'e-hand', fromNodeId: 't-qa', toNodeId: 't-core', relation: 'handoff'),
+    ];
+
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          selectedProjectIdProvider.overrideWith(_FixedProjectNotifier.new),
+          rolesProvider.overrideWith((ref) async => <Role>[]),
+          dagProvider.overrideWith(
+            (ref) async => DAGData(nodes: nodes, edges: edges, links: const []),
+          ),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: const Scaffold(body: DagView()),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(find.text('waits'), findsOneWidget);
+    expect(find.text('derived'), findsOneWidget);
+    expect(find.text('handoff'), findsOneWidget);
+    expect(find.text('Requirements'), findsOneWidget);
+    expect(find.text('Design Spec'), findsOneWidget);
+    expect(find.text('Core Impl'), findsOneWidget);
+    expect(find.text('QA Verification'), findsOneWidget);
+  });
 }
 
 class _FixedProjectNotifier extends SelectedProjectNotifier {

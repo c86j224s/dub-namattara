@@ -22,6 +22,7 @@ type UpsertDAGNodeInput struct {
 	GoalID           string   // optional: creates parent_of(goal -> node)
 	DependsOn        []string // optional: creates depends_on(node -> dep) (blocking)
 	SpawnedFrom      []string // optional: creates spawned_from(node -> origin) (non-blocking)
+	HandoffFrom      []string // optional: creates handoff(node -> producer) (non-blocking intermediate artifact handoff)
 	ExpectedRevision int
 	ActorRoleID      string
 	ActorSessionID   string
@@ -67,6 +68,13 @@ func (s *Service) UpsertDAGNode(ctx context.Context, in UpsertDAGNodeInput) (dom
 			}
 		}
 	}
+	for _, producerID := range in.HandoffFrom {
+		if id := strings.TrimSpace(producerID); id != "" {
+			if _, err := s.GetDAGNode(ctx, proj.ID, id); err != nil {
+				return domain.DAGNode{}, err
+			}
+		}
+	}
 
 	now := nowUTC()
 	if in.NodeID == "" {
@@ -103,7 +111,7 @@ func (s *Service) UpsertDAGNode(ctx context.Context, in UpsertDAGNodeInput) (dom
 		if err != nil {
 			return domain.DAGNode{}, err
 		}
-		if err := s.applyOneShotLinks(ctx, proj.ID, node.ID, in.GoalID, in.DependsOn, in.SpawnedFrom, actor.RoleID, actor.SessionID); err != nil {
+		if err := s.applyOneShotLinks(ctx, proj.ID, node.ID, in.GoalID, in.DependsOn, in.SpawnedFrom, in.HandoffFrom, actor.RoleID, actor.SessionID); err != nil {
 			return domain.DAGNode{}, err
 		}
 		_ = s.recomputeReadyStatus(ctx, proj.ID)
@@ -158,7 +166,7 @@ func (s *Service) UpsertDAGNode(ctx context.Context, in UpsertDAGNodeInput) (dom
 	if err != nil {
 		return domain.DAGNode{}, err
 	}
-	if err := s.applyOneShotLinks(ctx, proj.ID, existing.ID, in.GoalID, in.DependsOn, in.SpawnedFrom, actor.RoleID, actor.SessionID); err != nil {
+	if err := s.applyOneShotLinks(ctx, proj.ID, existing.ID, in.GoalID, in.DependsOn, in.SpawnedFrom, in.HandoffFrom, actor.RoleID, actor.SessionID); err != nil {
 		return domain.DAGNode{}, err
 	}
 	_ = s.recomputeReadyStatus(ctx, proj.ID)
@@ -180,7 +188,7 @@ func (s *Service) UpsertDAGNode(ctx context.Context, in UpsertDAGNodeInput) (dom
 	return updated, nil
 }
 
-func (s *Service) applyOneShotLinks(ctx context.Context, projectID, nodeID, goalID string, dependsOn, spawnedFrom []string, actorRoleID, actorSessID string) error {
+func (s *Service) applyOneShotLinks(ctx context.Context, projectID, nodeID, goalID string, dependsOn, spawnedFrom, handoffFrom []string, actorRoleID, actorSessID string) error {
 	addIgnoreConflict := func(fromID, toID string, rel domain.DAGRelation) error {
 		_, err := s.AddDAGEdge(ctx, projectID, fromID, toID, rel, actorRoleID, actorSessID)
 		if err != nil && !errors.Is(err, domain.ErrConflict) {
@@ -212,6 +220,17 @@ func (s *Service) applyOneShotLinks(ctx context.Context, projectID, nodeID, goal
 		}
 		seenSpawn[id] = true
 		if err := addIgnoreConflict(nodeID, id, domain.DAGRelSpawnedFrom); err != nil {
+			return err
+		}
+	}
+	seenHandoff := make(map[string]bool)
+	for _, raw := range handoffFrom {
+		id := strings.TrimSpace(raw)
+		if id == "" || seenHandoff[id] {
+			continue
+		}
+		seenHandoff[id] = true
+		if err := addIgnoreConflict(nodeID, id, domain.DAGRelHandoff); err != nil {
 			return err
 		}
 	}
@@ -337,7 +356,7 @@ func (s *Service) AddDAGEdge(ctx context.Context, projectID, fromID, toID string
 		relation = domain.DAGRelDependsOn
 	}
 	switch relation {
-	case domain.DAGRelDependsOn, domain.DAGRelParentOf, domain.DAGRelSpawnedFrom:
+	case domain.DAGRelDependsOn, domain.DAGRelParentOf, domain.DAGRelSpawnedFrom, domain.DAGRelHandoff:
 	default:
 		return domain.DAGEdge{}, fmt.Errorf("%w: invalid dag relation %q", domain.ErrInvalidInput, relation)
 	}

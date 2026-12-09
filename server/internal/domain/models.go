@@ -69,6 +69,7 @@ const (
 	DAGRelDependsOn   DAGRelation = "depends_on"
 	DAGRelParentOf    DAGRelation = "parent_of"
 	DAGRelSpawnedFrom DAGRelation = "spawned_from"
+	DAGRelHandoff     DAGRelation = "handoff"
 )
 
 type WorkLogKind string
