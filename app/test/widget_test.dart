@@ -228,6 +228,104 @@ void main() {
     expect(ctrl.offset, greaterThan(0));
     expect(find.byIcon(Icons.chevron_left), findsOneWidget);
   });
+
+  testWidgets('DAG Kanban hides tasks from completed goals when Hide Done Goals is active', (WidgetTester tester) async {
+    final now = DateTime(2026, 12, 9);
+    final nodes = [
+      DAGNode(
+        id: 'g-active',
+        projectId: 'p-1',
+        kind: 'goal',
+        title: 'Active Goal',
+        description: '',
+        status: 'ready',
+        priority: 1,
+        ownerRoleId: 'r-1',
+        ownerRoleSlug: 'chief',
+        claimedBySessionId: '',
+        revision: 1,
+        updatedAt: now,
+      ),
+      DAGNode(
+        id: 'g-done',
+        projectId: 'p-1',
+        kind: 'goal',
+        title: 'Done Goal',
+        description: '',
+        status: 'done',
+        priority: 1,
+        ownerRoleId: 'r-1',
+        ownerRoleSlug: 'chief',
+        claimedBySessionId: '',
+        revision: 1,
+        updatedAt: now,
+      ),
+      DAGNode(
+        id: 't-active',
+        projectId: 'p-1',
+        kind: 'task',
+        title: 'Active Task',
+        description: '',
+        status: 'ready',
+        priority: 1,
+        ownerRoleId: 'r-2',
+        ownerRoleSlug: 'backend',
+        claimedBySessionId: '',
+        revision: 1,
+        updatedAt: now,
+      ),
+      DAGNode(
+        id: 't-done-goal',
+        projectId: 'p-1',
+        kind: 'task',
+        title: 'Completed Goal Task',
+        description: '',
+        status: 'done',
+        priority: 1,
+        ownerRoleId: 'r-2',
+        ownerRoleSlug: 'backend',
+        claimedBySessionId: '',
+        revision: 1,
+        updatedAt: now,
+      ),
+    ];
+    final edges = [
+      DAGEdge(id: 'e-1', fromNodeId: 'g-active', toNodeId: 't-active', relation: 'parent_of'),
+      DAGEdge(id: 'e-2', fromNodeId: 'g-done', toNodeId: 't-done-goal', relation: 'parent_of'),
+    ];
+
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          selectedProjectIdProvider.overrideWith(_FixedProjectNotifier.new),
+          rolesProvider.overrideWith((ref) async => <Role>[]),
+          dagProvider.overrideWith(
+            (ref) async => DAGData(nodes: nodes, edges: edges, links: const []),
+          ),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: const Scaffold(body: DagView()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Kanban'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Hide Done Goals (1)'), findsOneWidget);
+    expect(find.text('Active Task'), findsOneWidget);
+    expect(find.text('Completed Goal Task'), findsNothing);
+
+    await tester.tap(find.text('Hide Done Goals (1)'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Completed Goal Task'), findsOneWidget);
+  });
 }
 
 class _FixedProjectNotifier extends SelectedProjectNotifier {

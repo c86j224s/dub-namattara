@@ -29,6 +29,7 @@ class DagView extends ConsumerStatefulWidget {
 
 class _DagViewState extends ConsumerState<DagView> {
   bool _graphMode = true;
+  bool _hideDoneGoalsInKanban = true;
   String? _selectedNodeId;
   final Map<String, bool> _collapsedOverrides = <String, bool>{};
   final _workLogCtrl = TextEditingController();
@@ -36,6 +37,14 @@ class _DagViewState extends ConsumerState<DagView> {
 
   bool _isGoalCollapsed(DAGNode goal) {
     return _collapsedOverrides[goal.id] ?? (goal.status == 'done' || goal.status == 'cancelled');
+  }
+
+  Set<String> _doneGoalTaskIds(List<_GoalLane> lanes) {
+    return {
+      for (final lane in lanes)
+        if (lane.goal != null && (lane.goal!.status == 'done' || lane.goal!.status == 'cancelled'))
+          for (final t in lane.tasks) t.id,
+    };
   }
 
   @override
@@ -52,7 +61,10 @@ class _DagViewState extends ConsumerState<DagView> {
     }
     final dagAsync = ref.watch(dagProvider);
     final roles = ref.watch(rolesProvider).asData?.value ?? [];
-    final allNodes = dagAsync.asData?.value.nodes ?? const <DAGNode>[];
+    final dagData = dagAsync.asData?.value;
+    final allNodes = dagData?.nodes ?? const <DAGNode>[];
+    final lanes = dagData == null ? const <_GoalLane>[] : _partitionGoalLanes(dagData);
+    final doneGoalTaskIds = _doneGoalTaskIds(lanes);
     final taskNodes = allNodes.where((n) => n.kind != 'goal');
     final inProgressCount = taskNodes.where((n) => n.status == 'in_progress').length;
     final readyCount = taskNodes.where((n) => n.status == 'ready').length;
@@ -120,18 +132,68 @@ class _DagViewState extends ConsumerState<DagView> {
             ),
           ],
         ),
+        if (!_graphMode)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+            decoration: const BoxDecoration(
+              color: AppTheme.surface,
+              border: Border(bottom: BorderSide(color: AppTheme.border)),
+            ),
+            child: Wrap(
+              spacing: 10,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                FilterChip(
+                  avatar: Icon(
+                    _hideDoneGoalsInKanban ? Icons.visibility_off_outlined : Icons.visibility_outlined,
+                    size: 15,
+                    color: _hideDoneGoalsInKanban ? AppTheme.emerald : Colors.white54,
+                  ),
+                  label: Text(
+                    _hideDoneGoalsInKanban && doneGoalTaskIds.isNotEmpty
+                        ? 'Hide Done Goals (${doneGoalTaskIds.length})'
+                        : 'Hide Done Goals',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  selected: _hideDoneGoalsInKanban,
+                  selectedColor: AppTheme.emerald.withValues(alpha: 0.16),
+                  side: BorderSide(
+                    color: _hideDoneGoalsInKanban ? AppTheme.emerald.withValues(alpha: 0.6) : AppTheme.borderBright,
+                  ),
+                  visualDensity: VisualDensity.compact,
+                  onSelected: (v) => setState(() => _hideDoneGoalsInKanban = v),
+                ),
+                if (doneGoalTaskIds.isNotEmpty)
+                  Text(
+                    _hideDoneGoalsInKanban
+                        ? 'Hiding ${doneGoalTaskIds.length} task(s) from completed/cancelled goals'
+                        : 'Showing all tasks including ${doneGoalTaskIds.length} from completed/cancelled goals',
+                    style: const TextStyle(fontSize: 11.5, color: Colors.white54),
+                  ),
+              ],
+            ),
+          ),
         Expanded(
           child: dagAsync.when(
             loading: () => const Center(child: CircularProgressIndicator()),
             error: (e, _) => Center(child: Text('Error: $e')),
             data: (data) {
               final selected = data.nodes.where((n) => n.id == _selectedNodeId).firstOrNull;
-              final lanes = _partitionGoalLanes(data);
               final taskGoalTitles = <String, String>{
                 for (final lane in lanes)
                   if (lane.goal != null)
                     for (final t in lane.tasks) t.id: lane.goal!.title,
               };
+              final kanbanNodes = _hideDoneGoalsInKanban && doneGoalTaskIds.isNotEmpty
+                  ? data.nodes.where((n) => !doneGoalTaskIds.contains(n.id)).toList()
+                  : data.nodes;
+              final allKanbanHiddenByFilter = !_graphMode &&
+                  _hideDoneGoalsInKanban &&
+                  doneGoalTaskIds.isNotEmpty &&
+                  kanbanNodes.where((n) => n.kind != 'goal').isEmpty;
+
               return Row(
                 children: [
                   Expanded(
@@ -149,12 +211,23 @@ class _DagViewState extends ConsumerState<DagView> {
                                 },
                                 onSelect: (id) => setState(() => _selectedNodeId = id),
                               )
-                            : _DagKanbanBoard(
-                                nodes: data.nodes,
-                                taskGoalTitles: taskGoalTitles,
-                                selectedId: _selectedNodeId,
-                                onSelect: (id) => setState(() => _selectedNodeId = id),
-                              )),
+                            : (allKanbanHiddenByFilter
+                                ? EmptyStatePanel(
+                                    icon: Icons.check_circle_outline,
+                                    title: 'All tasks belong to completed goals.',
+                                    subtitle: '${doneGoalTaskIds.length} task(s) hidden by the Hide Done Goals filter.',
+                                    action: OutlinedButton.icon(
+                                      onPressed: () => setState(() => _hideDoneGoalsInKanban = false),
+                                      icon: const Icon(Icons.visibility_outlined, size: 16),
+                                      label: const Text('Show Completed Goals'),
+                                    ),
+                                  )
+                                : _DagKanbanBoard(
+                                    nodes: kanbanNodes,
+                                    taskGoalTitles: taskGoalTitles,
+                                    selectedId: _selectedNodeId,
+                                    onSelect: (id) => setState(() => _selectedNodeId = id),
+                                  ))),
                   ),
                   if (selected != null) ...[
                     const VerticalDivider(width: 1),
