@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -41,9 +42,17 @@ func (osExecRunner) Run(ctx context.Context, name string, args ...string) (strin
 }
 
 type Manager struct {
-	MCPBaseURL      string
-	Runner          Runner
-	GracefulTimeout time.Duration
+	MCPBaseURL            string
+	Runner                Runner
+	GracefulTimeout       time.Duration
+	CodexSessionsDir      string
+	AgyBrainDir           string
+	SessionDetectTimeout  time.Duration
+	SessionDetectInterval time.Duration
+
+	watcherMu  sync.Mutex
+	watcherSeq uint64
+	watchers   map[string]watcherEntry
 }
 
 func NewManager(mcpBaseURL string) *Manager {
@@ -636,6 +645,9 @@ func (m *Manager) StartRole(ctx context.Context, proj domain.Project, role domai
 		return "", err
 	}
 
+	m.cancelWatcher(proj.ID, role.ID)
+	launchTime := time.Now().Add(-2 * time.Second)
+
 	switch {
 	case !hasSess:
 		if _, stderr, rErr := m.runner().Run(ctx, "tmux", "new-session", "-d", "-s", sess, "-n", win, "-c", workdir, "sh", "-lc", cmdStr); rErr != nil {
@@ -652,8 +664,15 @@ func (m *Manager) StartRole(ctx context.Context, proj domain.Project, role domai
 		}
 	}
 
-	if assignedID != "" && assignedID != strings.TrimSpace(role.Launcher.LastSessionID) && opts.OnSessionIDAssigned != nil {
-		opts.OnSessionIDAssigned(role.ID, assignedID)
+	if opts.OnSessionIDAssigned != nil {
+		if assignedID != "" && assignedID != strings.TrimSpace(role.Launcher.LastSessionID) {
+			opts.OnSessionIDAssigned(role.ID, assignedID)
+		} else if assignedID == "" {
+			agent := normalizeAgent(role.Launcher.Agent)
+			if agent == "codex" || agent == "antigravity" {
+				m.startSessionIDWatcher(proj, role, agent, launchTime, opts.OnSessionIDAssigned)
+			}
+		}
 	}
 	if effectiveResume {
 		return "resumed", nil
@@ -702,6 +721,7 @@ func (m *Manager) sendGracefulInterrupt(ctx context.Context, target string) {
 }
 
 func (m *Manager) StopRole(ctx context.Context, proj domain.Project, role domain.Role, roles []domain.Role, hasHistory map[string]bool, force bool) (StopResult, error) {
+	m.cancelWatcher(proj.ID, role.ID)
 	res := StopResult{
 		Stopped: make([]string, 0),
 		Forced:  force,
@@ -773,6 +793,9 @@ func (m *Manager) StopRole(ctx context.Context, proj domain.Project, role domain
 }
 
 func (m *Manager) StopAll(ctx context.Context, proj domain.Project, roles []domain.Role, hasHistory map[string]bool, force bool) (StopResult, error) {
+	for _, r := range roles {
+		m.cancelWatcher(proj.ID, r.ID)
+	}
 	res := StopResult{
 		Stopped: make([]string, 0),
 		Forced:  force,

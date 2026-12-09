@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1125,7 +1126,11 @@ func (h *Handler) tmuxStart(w http.ResponseWriter, r *http.Request) {
 		Resume:     resume,
 		HasHistory: hasHistory,
 		OnSessionIDAssigned: func(roleID, cliSessionID string) {
-			_ = h.svc.SetRoleLastSessionID(r.Context(), proj.ID, roleID, cliSessionID)
+			saveCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := h.svc.SetRoleLastSessionID(saveCtx, proj.ID, roleID, cliSessionID); err == nil {
+				h.publishTmuxUpdated(proj.ID, fmt.Sprintf("saved session id for role %s", roleID))
+			}
 		},
 	}
 

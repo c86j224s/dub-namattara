@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:dub_namattara_app/app_shell.dart';
+import 'package:dub_namattara_app/core/model_catalog.dart';
 import 'package:dub_namattara_app/core/models.dart';
 import 'package:dub_namattara_app/core/providers.dart';
 import 'package:dub_namattara_app/core/theme.dart';
@@ -112,5 +113,22 @@ void main() {
     expect(find.text('Gamma Idle'), findsNothing);
     expect(find.text('Alpha Workspace'), findsOneWidget);
     expect(find.text('Beta Service'), findsOneWidget);
+  });
+
+  test('Model catalog exposes curated presets and agent effort options', () {
+    final claudeIds = modelPresetIdsForAgent('claude');
+    expect(claudeIds, containsAll(['opus', 'sonnet', 'haiku', 'fable', 'claude-opus-5-5', 'claude-sonnet-5-5']));
+
+    final codexIds = modelPresetIdsForAgent('codex');
+    expect(codexIds, containsAll(['gpt-6-luna', 'gpt-5.6-luna', 'gpt-5.6-terra', 'gpt-reserve', 'codex-auto-review']));
+
+    final agyIds = modelPresetIdsForAgent('antigravity');
+    expect(agyIds, containsAll(['gemini-4-neon-high', 'gemini-pro-orchestrator-neon', 'claude-opus-5-5-high']));
+
+    final grokIds = modelPresetIdsForAgent('grok-build');
+    expect(grokIds, containsAll(['grok-4.6', 'grok-4.5']));
+
+    expect(effortOptionsForAgent('codex'), contains('ultra'));
+    expect(effortOptionsForAgent('claude'), isNot(contains('ultra')));
   });
 }

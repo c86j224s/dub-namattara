@@ -2,8 +2,12 @@ package tmux_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -355,5 +359,140 @@ func TestListRunningSessions(t *testing.T) {
 	got := mgr.ListRunningSessions(ctx)
 	if len(got) != 1 || got["dub-beta"] != 2 {
 		t.Fatalf("expected dub-beta=2 windows, got %+v", got)
+	}
+}
+
+func TestAutoDetectCodexSessionID(t *testing.T) {
+	ctx := context.Background()
+	codexDir := t.TempDir()
+	runner := &mockRunner{hasTmux: true}
+	mgr := &tmux.Manager{
+		MCPBaseURL:            "http://127.0.0.1:8787/mcp",
+		Runner:                runner,
+		CodexSessionsDir:      codexDir,
+		SessionDetectTimeout:  2 * time.Second,
+		SessionDetectInterval: 20 * time.Millisecond,
+	}
+
+	proj := domain.Project{ID: "p1", Slug: "alpha", Name: "Alpha"}
+	role := domain.Role{
+		ID:       "r-be",
+		Slug:     "backend",
+		Launcher: domain.RoleLauncher{Agent: "codex"},
+	}
+
+	type assignedEvent struct {
+		roleID    string
+		sessionID string
+	}
+	ch := make(chan assignedEvent, 2)
+	action, err := mgr.StartRole(ctx, proj, role, tmux.StartOptions{
+		Resume: false,
+		OnSessionIDAssigned: func(roleID, cliSessionID string) {
+			ch <- assignedEvent{roleID: roleID, sessionID: cliSessionID}
+		},
+	})
+	if err != nil || action != "started" {
+		t.Fatalf("StartRole codex: action=%q err=%v", action, err)
+	}
+	t.Cleanup(func() { _, _ = mgr.StopRole(ctx, proj, role, []domain.Role{role}, nil, true) })
+
+	// Create Codex JSONL file asynchronously after launch
+	rolloutDir := filepath.Join(codexDir, "2026", "12", "09")
+	if err := os.MkdirAll(rolloutDir, 0o755); err != nil {
+		t.Fatalf("mkdir rolloutDir: %v", err)
+	}
+	wantID := "01a09f66-ab2e-7481-9169-3893c01519d8"
+	rolloutPath := filepath.Join(rolloutDir, "rollout-2026-12-09T10-35-00-"+wantID+".jsonl")
+	metaLine, _ := json.Marshal(map[string]any{
+		"type": "session_meta",
+		"payload": map[string]any{
+			"id":         wantID,
+			"session_id": wantID,
+		},
+	})
+	promptLine, _ := json.Marshal(map[string]any{
+		"type":    "user_message",
+		"content": `You are working on dub-namattara project "alpha" as role '@backend'.`,
+	})
+	if err := os.WriteFile(rolloutPath, append(append(metaLine, '\n'), append(promptLine, '\n')...), 0o644); err != nil {
+		t.Fatalf("write rollout file: %v", err)
+	}
+
+	select {
+	case ev := <-ch:
+		if ev.roleID != "r-be" || ev.sessionID != wantID {
+			t.Fatalf("unexpected assigned event: %+v", ev)
+		}
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatal("timed out waiting for Codex session ID auto-detection")
+	}
+}
+
+func TestAutoDetectAntigravitySessionIDMultiRole(t *testing.T) {
+	ctx := context.Background()
+	brainDir := t.TempDir()
+	runner := &mockRunner{hasTmux: true}
+	mgr := &tmux.Manager{
+		MCPBaseURL:            "http://127.0.0.1:8787/mcp",
+		Runner:                runner,
+		AgyBrainDir:           brainDir,
+		SessionDetectTimeout:  2 * time.Second,
+		SessionDetectInterval: 20 * time.Millisecond,
+	}
+
+	proj := domain.Project{ID: "p1", Slug: "e2e-test", Name: "E2E"}
+	roles := []domain.Role{
+		{ID: "r-be", Slug: "backend", Launcher: domain.RoleLauncher{Agent: "antigravity"}},
+		{ID: "r-qa", Slug: "qa", Launcher: domain.RoleLauncher{Agent: "antigravity"}},
+	}
+
+	var mu sync.Mutex
+	assigned := make(map[string]string)
+	doneCh := make(chan struct{})
+	_, err := mgr.StartAll(ctx, proj, roles, tmux.StartOptions{
+		Resume: false,
+		OnSessionIDAssigned: func(roleID, cliSessionID string) {
+			mu.Lock()
+			assigned[roleID] = cliSessionID
+			count := len(assigned)
+			mu.Unlock()
+			if count == 2 {
+				close(doneCh)
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartAll antigravity: %v", err)
+	}
+	t.Cleanup(func() { _, _ = mgr.StopAll(ctx, proj, roles, nil, true) })
+
+	writeTranscript := func(convID, roleSlug string) {
+		dir := filepath.Join(brainDir, convID, ".system_generated", "logs")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+		line, _ := json.Marshal(map[string]any{
+			"step_index": 0,
+			"content":    `You are working on dub-namattara project "e2e-test" as role '@` + roleSlug + `'.`,
+		})
+		if err := os.WriteFile(filepath.Join(dir, "transcript.jsonl"), append(line, '\n'), 0o644); err != nil {
+			t.Fatalf("write transcript: %v", err)
+		}
+	}
+
+	writeTranscript("conv-be-1111", "backend")
+	writeTranscript("conv-qa-2222", "qa")
+
+	select {
+	case <-doneCh:
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatalf("timed out waiting for Antigravity session IDs, got %+v", assigned)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if assigned["r-be"] != "conv-be-1111" || assigned["r-qa"] != "conv-qa-2222" {
+		t.Fatalf("unexpected antigravity mapping: %+v", assigned)
 	}
 }

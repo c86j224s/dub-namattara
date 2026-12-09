@@ -1,25 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../core/model_catalog.dart';
 import '../../core/models.dart';
 import '../../core/providers.dart';
 import '../../core/theme.dart';
-
-List<String> _modelPresetsForAgent(String agent) {
-  switch (agent) {
-    case 'claude':
-      return const ['opus', 'sonnet', 'haiku', 'claude-opus-4-6', 'claude-sonnet-4-6'];
-    case 'codex':
-      return const ['gpt-5.4', 'gpt-5.3-codex', 'gpt-5.2-codex', 'o3'];
-    case 'antigravity':
-      return const ['gemini-3-pro', 'gemini-3-flash'];
-    case 'grok-build':
-    case 'grok':
-      return const ['grok-4', 'grok-4-fast-reasoning', 'grok-code-fast-1'];
-    default:
-      return const [];
-  }
-}
 
 class RolesView extends ConsumerStatefulWidget {
   const RolesView({super.key});
@@ -417,7 +402,7 @@ class _RolesViewState extends ConsumerState<RolesView> {
                 const Align(
                   alignment: Alignment.centerLeft,
                   child: Text(
-                    'Optional URL params: &model=claude-opus-4-6&effort=high',
+                    'Optional URL params: &model=claude-opus-5-5&effort=high',
                     style: TextStyle(fontSize: 11, color: Colors.white54),
                   ),
                 ),
@@ -491,7 +476,7 @@ class _RoleCard extends StatelessWidget {
             autofocus: true,
             decoration: const InputDecoration(
               labelText: 'Model ID (leave blank for CLI default)',
-              hintText: 'e.g. claude-opus-4-6, gpt-5.4, grok-4',
+              hintText: 'e.g. claude-opus-5-5, gpt-6-luna, gemini-4-neon-high, grok-4.6',
             ),
             onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
           ),
@@ -619,16 +604,20 @@ class _RoleCard extends StatelessWidget {
                           enabled: !tmuxBusy && onUpdateLauncher != null,
                           color: AppTheme.surfaceElevated,
                           onSelected: (nextAgent) {
-                            final oldPresets = _modelPresetsForAgent(agentName);
+                            final oldPresetIds = modelPresetIdsForAgent(agentName);
                             final nextPerm = (nextAgent != 'codex' && permMode == 'full-danger')
                                 ? 'unattended'
                                 : role.launcher.permissionMode;
-                            final nextModel = oldPresets.contains(role.launcher.model) ? '' : role.launcher.model;
+                            final nextModel = oldPresetIds.contains(role.launcher.model) ? '' : role.launcher.model;
+                            final nextEffort = (nextAgent != 'codex' && role.launcher.effort == 'ultra')
+                                ? ''
+                                : role.launcher.effort;
                             onUpdateLauncher?.call(
                               role.launcher.copyWith(
                                 agent: nextAgent,
                                 permissionMode: nextPerm,
                                 model: nextModel,
+                                effort: nextEffort,
                               ),
                             );
                           },
@@ -645,7 +634,9 @@ class _RoleCard extends StatelessWidget {
                           ),
                         ),
                         PopupMenuButton<String>(
-                          tooltip: 'Select model',
+                          tooltip: role.launcher.model.isEmpty
+                              ? 'Select model'
+                              : 'Model: ${modelDisplayLabel(agentName, role.launcher.model)} (${role.launcher.model})',
                           enabled: !tmuxBusy && onUpdateLauncher != null,
                           color: AppTheme.surfaceElevated,
                           onSelected: (val) {
@@ -656,13 +647,77 @@ class _RoleCard extends StatelessWidget {
                             }
                           },
                           itemBuilder: (_) {
-                            final presets = _modelPresetsForAgent(agentName);
+                            final presets = modelPresetsForAgent(agentName);
+                            final presetIds = modelPresetIdsForAgent(agentName);
                             final cur = role.launcher.model;
                             return [
-                              const PopupMenuItem(value: '', child: Text('Default (CLI)')),
-                              for (final m in presets) PopupMenuItem(value: m, child: Text(m)),
-                              if (cur.isNotEmpty && !presets.contains(cur))
-                                PopupMenuItem(value: cur, child: Text('$cur (custom)')),
+                              PopupMenuItem(
+                                value: '',
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      cur.isEmpty ? Icons.check : Icons.circle_outlined,
+                                      size: 14,
+                                      color: cur.isEmpty ? AppTheme.cyan : Colors.white24,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      'Default (CLI)',
+                                      style: TextStyle(fontWeight: cur.isEmpty ? FontWeight.w700 : FontWeight.w400),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              for (final m in presets)
+                                PopupMenuItem(
+                                  value: m.id,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        cur == m.id ? Icons.check : Icons.circle_outlined,
+                                        size: 14,
+                                        color: cur == m.id ? AppTheme.cyan : Colors.white24,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Flexible(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Text(
+                                              m.label,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 13,
+                                                fontWeight: cur == m.id ? FontWeight.w700 : FontWeight.w500,
+                                              ),
+                                            ),
+                                            if (m.label != m.id)
+                                              Text(
+                                                m.id,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: AppTheme.monoStyle.copyWith(fontSize: 10.5, color: Colors.white54),
+                                              ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              if (cur.isNotEmpty && !presetIds.contains(cur))
+                                PopupMenuItem(
+                                  value: cur,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(Icons.check, size: 14, color: AppTheme.cyan),
+                                      const SizedBox(width: 8),
+                                      Text('$cur (custom)', style: const TextStyle(fontWeight: FontWeight.w700)),
+                                    ],
+                                  ),
+                                ),
                               const PopupMenuDivider(),
                               const PopupMenuItem(value: '__custom__', child: Text('Custom model...')),
                             ];
@@ -670,7 +725,7 @@ class _RoleCard extends StatelessWidget {
                           child: _InlineLauncherChip(
                             label: role.launcher.model.isEmpty ? 'model: default' : role.launcher.model,
                             color: role.launcher.model.isEmpty ? Colors.white60 : AppTheme.cyan,
-                            maxWidth: 122,
+                            maxWidth: 168,
                           ),
                         ),
                         PopupMenuButton<String>(
@@ -678,14 +733,30 @@ class _RoleCard extends StatelessWidget {
                           enabled: !tmuxBusy && onUpdateLauncher != null,
                           color: AppTheme.surfaceElevated,
                           onSelected: (val) => onUpdateLauncher?.call(role.launcher.copyWith(effort: val)),
-                          itemBuilder: (_) => const [
-                            PopupMenuItem(value: '', child: Text('effort: default')),
-                            PopupMenuItem(value: 'low', child: Text('low')),
-                            PopupMenuItem(value: 'medium', child: Text('medium')),
-                            PopupMenuItem(value: 'high', child: Text('high')),
-                            PopupMenuItem(value: 'xhigh', child: Text('xhigh')),
-                            PopupMenuItem(value: 'max', child: Text('max')),
-                          ],
+                          itemBuilder: (_) {
+                            final curEffort = role.launcher.effort;
+                            return [
+                              for (final e in effortOptionsForAgent(agentName))
+                                PopupMenuItem(
+                                  value: e,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        curEffort == e ? Icons.check : Icons.circle_outlined,
+                                        size: 14,
+                                        color: curEffort == e ? AppTheme.gold : Colors.white24,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        e.isEmpty ? 'effort: default' : e,
+                                        style: TextStyle(fontWeight: curEffort == e ? FontWeight.w700 : FontWeight.w400),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                            ];
+                          },
                           child: _InlineLauncherChip(
                             label: role.launcher.effort.isEmpty ? 'effort: default' : 'effort: ${role.launcher.effort}',
                             color: role.launcher.effort.isEmpty ? Colors.white60 : AppTheme.gold,
@@ -1307,9 +1378,10 @@ class _RoleEditorDialogState extends State<_RoleEditorDialog> {
   late String _agent;
   late String _permissionMode;
   late String _effort;
+  late String _selectedModel;
+  bool _customModelMode = false;
 
   static const _agents = ['claude', 'codex', 'antigravity', 'grok-build'];
-  static const _efforts = ['', 'low', 'medium', 'high', 'xhigh', 'max'];
 
   @override
   void initState() {
@@ -1326,7 +1398,16 @@ class _RoleEditorDialogState extends State<_RoleEditorDialog> {
     _projectRoot = widget.initialProjectRoot;
     _agent = _agents.contains(l.agent) ? l.agent : 'claude';
     _permissionMode = l.permissionMode.isEmpty ? 'unattended' : l.permissionMode;
-    _effort = _efforts.contains(l.effort) ? l.effort : '';
+    final efforts = effortOptionsForAgent(_agent);
+    _effort = efforts.contains(l.effort) ? l.effort : '';
+    final presetIds = modelPresetIdsForAgent(_agent);
+    if (l.model.isNotEmpty && !presetIds.contains(l.model)) {
+      _customModelMode = true;
+      _selectedModel = '__custom__';
+    } else {
+      _customModelMode = false;
+      _selectedModel = l.model;
+    }
     _pathsCtrl.addListener(_onFieldChanged);
     _slugCtrl.addListener(_onFieldChanged);
     _lastSessCtrl.addListener(_onFieldChanged);
@@ -1495,6 +1576,15 @@ class _RoleEditorDialogState extends State<_RoleEditorDialog> {
                             if (_agent != 'codex' && _permissionMode == 'full-danger') {
                               _permissionMode = 'unattended';
                             }
+                            if (!_customModelMode &&
+                                _selectedModel.isNotEmpty &&
+                                !modelPresetIdsForAgent(v).contains(_selectedModel)) {
+                              _selectedModel = '';
+                              _modelCtrl.text = '';
+                            }
+                            if (v != 'codex' && _effort == 'ultra') {
+                              _effort = '';
+                            }
                           });
                         },
                       ),
@@ -1523,36 +1613,81 @@ class _RoleEditorDialogState extends State<_RoleEditorDialog> {
                 Row(
                   children: [
                     Expanded(
-                      child: TextField(
-                        controller: _modelCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Model (optional)',
-                          hintText: 'e.g. opus, gpt-5.3-codex, gemini-3-pro',
-                        ),
+                      child: DropdownButtonFormField<String>(
+                        key: ValueKey('model_dd_${_agent}_$_selectedModel'),
+                        initialValue: _selectedModel,
+                        isExpanded: true,
+                        decoration: const InputDecoration(labelText: 'Model'),
+                        dropdownColor: AppTheme.surfaceElevated,
+                        items: [
+                          const DropdownMenuItem(
+                            value: '',
+                            child: Text('Default (CLI)', overflow: TextOverflow.ellipsis),
+                          ),
+                          for (final m in modelPresetsForAgent(_agent))
+                            DropdownMenuItem(
+                              value: m.id,
+                              child: Text(
+                                m.label == m.id ? m.id : '${m.label} (${m.id})',
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          const DropdownMenuItem(
+                            value: '__custom__',
+                            child: Text('Custom model ID...', overflow: TextOverflow.ellipsis),
+                          ),
+                        ],
+                        onChanged: (v) {
+                          if (v == null) return;
+                          setState(() {
+                            if (v == '__custom__') {
+                              _customModelMode = true;
+                              _selectedModel = '__custom__';
+                            } else {
+                              _customModelMode = false;
+                              _selectedModel = v;
+                              _modelCtrl.text = v;
+                            }
+                          });
+                        },
                       ),
                     ),
                     const SizedBox(width: 10),
                     SizedBox(
                       width: 150,
-                      child: DropdownButtonFormField<String>(
-                        initialValue: _effort,
-                        decoration: const InputDecoration(labelText: 'Effort'),
-                        dropdownColor: AppTheme.surfaceElevated,
-                        items: const [
-                          DropdownMenuItem(value: '', child: Text('Default')),
-                          DropdownMenuItem(value: 'low', child: Text('low')),
-                          DropdownMenuItem(value: 'medium', child: Text('medium')),
-                          DropdownMenuItem(value: 'high', child: Text('high')),
-                          DropdownMenuItem(value: 'xhigh', child: Text('xhigh')),
-                          DropdownMenuItem(value: 'max', child: Text('max')),
-                        ],
-                        onChanged: (v) {
-                          if (v != null) setState(() => _effort = v);
-                        },
-                      ),
+                      child: Builder(builder: (context) {
+                        final effortOpts = effortOptionsForAgent(_agent);
+                        final effectiveEffort = effortOpts.contains(_effort) ? _effort : '';
+                        return DropdownButtonFormField<String>(
+                          key: ValueKey('effort_dd_${_agent}_$effectiveEffort'),
+                          initialValue: effectiveEffort,
+                          decoration: const InputDecoration(labelText: 'Effort'),
+                          dropdownColor: AppTheme.surfaceElevated,
+                          items: [
+                            for (final e in effortOpts)
+                              DropdownMenuItem(
+                                value: e,
+                                child: Text(e.isEmpty ? 'Default' : e),
+                              ),
+                          ],
+                          onChanged: (v) {
+                            if (v != null) setState(() => _effort = v);
+                          },
+                        );
+                      }),
                     ),
                   ],
                 ),
+                if (_customModelMode) ...[
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _modelCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Custom Model ID',
+                      hintText: 'e.g. claude-opus-5-5, gpt-6-luna, gemini-4-neon-high, grok-4.6',
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 10),
                 TextField(
                   controller: _workdirCtrl,
@@ -1567,7 +1702,7 @@ class _RoleEditorDialogState extends State<_RoleEditorDialog> {
                   style: AppTheme.monoStyle.copyWith(fontSize: 12),
                   decoration: InputDecoration(
                     labelText: 'Resume Session / Conversation ID (optional)',
-                    hintText: 'Auto-saved for Claude, or paste ID to resume',
+                    hintText: 'Auto-saved for Claude, Grok, Codex & Antigravity (or paste ID)',
                     suffixIcon: _lastSessCtrl.text.isEmpty
                         ? null
                         : IconButton(
@@ -1596,7 +1731,7 @@ class _RoleEditorDialogState extends State<_RoleEditorDialog> {
               launcher: _showLauncherSection
                   ? RoleLauncher(
                       agent: _agent,
-                      model: _modelCtrl.text.trim(),
+                      model: _customModelMode ? _modelCtrl.text.trim() : _selectedModel,
                       effort: _effort,
                       permissionMode: effectivePerm,
                       workdir: _workdirCtrl.text.trim(),
