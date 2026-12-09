@@ -24,11 +24,18 @@ const Map<String, List<ModelPreset>> kAgentModelCatalog = {
     ModelPreset('sonnet[1m]', 'Sonnet [1M context]'),
   ],
 
-  // Codex CLI 0.174.0 (~/.codex/models_cache.json)
+  // Codex CLI 0.174.0 (Astra / Sol / Terra / Luna tiers + local cache)
   'codex': [
+    ModelPreset('gpt-6.2-astra', 'GPT-6.2-Astra'),
+    ModelPreset('gpt-6-astra', 'GPT-6-Astra'),
+    ModelPreset('gpt-6.2-sol', 'GPT-6.2-Sol'),
+    ModelPreset('gpt-6.1-sol', 'GPT-6.1-Sol'),
+    ModelPreset('gpt-6-sol', 'GPT-6-Sol'),
+    ModelPreset('gpt-5.6-sol', 'GPT-5.6-Sol'),
+    ModelPreset('gpt-6.1-terra', 'GPT-6.1-Terra'),
+    ModelPreset('gpt-5.6-terra', 'GPT-5.6-Terra'),
     ModelPreset('gpt-6-luna', 'GPT-6-Luna'),
     ModelPreset('gpt-5.6-luna', 'GPT-5.6-Luna'),
-    ModelPreset('gpt-5.6-terra', 'GPT-5.6-Terra'),
     ModelPreset('gpt-reserve', 'GPT-Reserve'),
     ModelPreset('codex-auto-review', 'Codex Auto Review'),
   ],

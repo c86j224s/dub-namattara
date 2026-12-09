@@ -120,7 +120,23 @@ void main() {
     expect(claudeIds, containsAll(['opus', 'sonnet', 'haiku', 'fable', 'claude-opus-5-5', 'claude-sonnet-5-5']));
 
     final codexIds = modelPresetIdsForAgent('codex');
-    expect(codexIds, containsAll(['gpt-6-luna', 'gpt-5.6-luna', 'gpt-5.6-terra', 'gpt-reserve', 'codex-auto-review']));
+    expect(
+      codexIds,
+      containsAll([
+        'gpt-6.2-astra',
+        'gpt-6-astra',
+        'gpt-6.2-sol',
+        'gpt-6.1-sol',
+        'gpt-6-sol',
+        'gpt-5.6-sol',
+        'gpt-6.1-terra',
+        'gpt-5.6-terra',
+        'gpt-6-luna',
+        'gpt-5.6-luna',
+        'gpt-reserve',
+        'codex-auto-review',
+      ]),
+    );
 
     final agyIds = modelPresetIdsForAgent('antigravity');
     expect(agyIds, containsAll(['gemini-4-neon-high', 'gemini-pro-orchestrator-neon', 'claude-opus-5-5-high']));
