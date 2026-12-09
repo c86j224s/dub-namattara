@@ -1,9 +1,24 @@
 import 'dart:math' as math;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/models.dart';
 import '../../core/providers.dart';
 import '../../core/theme.dart';
+
+class _HorizontalDragScrollBehavior extends MaterialScrollBehavior {
+  const _HorizontalDragScrollBehavior();
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => const {
+        PointerDeviceKind.touch,
+        PointerDeviceKind.mouse,
+        PointerDeviceKind.trackpad,
+        PointerDeviceKind.stylus,
+        PointerDeviceKind.invertedStylus,
+      };
+}
 
 class DagView extends ConsumerStatefulWidget {
   const DagView({super.key});
@@ -851,8 +866,40 @@ class _LaneGraphCanvasState extends State<_LaneGraphCanvas> with SingleTickerPro
   static const double _padTop = 36.0;
   static const double _padBottom = 36.0;
 
+  final ScrollController _hScrollCtrl = ScrollController();
   AnimationController? _dotCtrl;
   late _RoutedLaneGraph _routed;
+  bool _canScrollLeft = false;
+  bool _canScrollRight = false;
+  double _lastViewportWidth = -1;
+
+  void _updateScrollFlags() {
+    if (!mounted || !_hScrollCtrl.hasClients) return;
+    final pos = _hScrollCtrl.position;
+    final nextLeft = pos.pixels > 4.0;
+    final nextRight = pos.maxScrollExtent > 4.0 && pos.pixels < pos.maxScrollExtent - 4.0;
+    if (nextLeft != _canScrollLeft || nextRight != _canScrollRight) {
+      setState(() {
+        _canScrollLeft = nextLeft;
+        _canScrollRight = nextRight;
+      });
+    }
+  }
+
+  void _scheduleScrollFlagSync() {
+    WidgetsBinding.instance.addPostFrameCallback((_) => _updateScrollFlags());
+  }
+
+  Future<void> _scrollBy(double delta) async {
+    if (!_hScrollCtrl.hasClients) return;
+    final pos = _hScrollCtrl.position;
+    final target = (pos.pixels + delta).clamp(0.0, pos.maxScrollExtent);
+    await _hScrollCtrl.animateTo(
+      target,
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+    );
+  }
 
   void _rebuildGraph() {
     final layout = _computeLayers(widget.tasks, widget.edges);
@@ -897,8 +944,10 @@ class _LaneGraphCanvasState extends State<_LaneGraphCanvas> with SingleTickerPro
   @override
   void initState() {
     super.initState();
+    _hScrollCtrl.addListener(_updateScrollFlags);
     _rebuildGraph();
     _syncDotAnimation();
+    _scheduleScrollFlagSync();
   }
 
   @override
@@ -906,59 +955,121 @@ class _LaneGraphCanvasState extends State<_LaneGraphCanvas> with SingleTickerPro
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.tasks, widget.tasks) || !identical(oldWidget.edges, widget.edges)) {
       _rebuildGraph();
+      _scheduleScrollFlagSync();
     }
     _syncDotAnimation();
   }
 
   @override
   void dispose() {
+    _hScrollCtrl.removeListener(_updateScrollFlags);
+    _hScrollCtrl.dispose();
     _dotCtrl?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: SizedBox(
-        width: _routed.width,
-        height: _routed.height,
-        child: DotGridBackground(
-          dotColor: Colors.white.withValues(alpha: 0.04),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if ((constraints.maxWidth - _lastViewportWidth).abs() > 1.0) {
+          _lastViewportWidth = constraints.maxWidth;
+          _scheduleScrollFlagSync();
+        }
+        return Listener(
+          onPointerSignal: (event) {
+            if (event is PointerScrollEvent &&
+                HardwareKeyboard.instance.isShiftPressed &&
+                event.scrollDelta.dy != 0 &&
+                _hScrollCtrl.hasClients) {
+              final pos = _hScrollCtrl.position;
+              if (pos.maxScrollExtent > 0) {
+                final next = (pos.pixels + event.scrollDelta.dy).clamp(0.0, pos.maxScrollExtent);
+                _hScrollCtrl.jumpTo(next);
+              }
+            }
+          },
           child: Stack(
             children: [
-              RepaintBoundary(
-                child: CustomPaint(
-                  size: Size(_routed.width, _routed.height),
-                  painter: _StaticLaneEdgePainter(edges: _routed.staticEdges),
-                ),
-              ),
-              if (_dotCtrl != null && _routed.activeTracks.isNotEmpty)
-                RepaintBoundary(
-                  child: CustomPaint(
-                    size: Size(_routed.width, _routed.height),
-                    painter: _ActiveDotFlowPainter(
-                      tracks: _routed.activeTracks,
-                      animation: _dotCtrl!,
+              ScrollConfiguration(
+                behavior: const _HorizontalDragScrollBehavior(),
+                child: Scrollbar(
+                  controller: _hScrollCtrl,
+                  thumbVisibility: true,
+                  trackVisibility: true,
+                  interactive: true,
+                  scrollbarOrientation: ScrollbarOrientation.bottom,
+                  child: SingleChildScrollView(
+                    controller: _hScrollCtrl,
+                    primary: false,
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: SizedBox(
+                      width: _routed.width,
+                      height: _routed.height,
+                      child: DotGridBackground(
+                        dotColor: Colors.white.withValues(alpha: 0.04),
+                        child: Stack(
+                          children: [
+                            RepaintBoundary(
+                              child: CustomPaint(
+                                size: Size(_routed.width, _routed.height),
+                                painter: _StaticLaneEdgePainter(edges: _routed.staticEdges),
+                              ),
+                            ),
+                            if (_dotCtrl != null && _routed.activeTracks.isNotEmpty)
+                              RepaintBoundary(
+                                child: CustomPaint(
+                                  size: Size(_routed.width, _routed.height),
+                                  painter: _ActiveDotFlowPainter(
+                                    tracks: _routed.activeTracks,
+                                    animation: _dotCtrl!,
+                                  ),
+                                ),
+                              ),
+                            for (final n in widget.tasks)
+                              Positioned(
+                                left: _routed.positions[n.id]?.dx ?? _padLeft,
+                                top: _routed.positions[n.id]?.dy ?? _padTop,
+                                child: _DagTaskCard(
+                                  node: n,
+                                  selected: n.id == widget.selectedId,
+                                  onTap: () => widget.onSelect(n.id),
+                                  width: _cardW,
+                                  height: _cardH,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
                 ),
-              for (final n in widget.tasks)
+              ),
+              if (_canScrollLeft)
                 Positioned(
-                  left: _routed.positions[n.id]?.dx ?? _padLeft,
-                  top: _routed.positions[n.id]?.dy ?? _padTop,
-                  child: _DagTaskCard(
-                    node: n,
-                    selected: n.id == widget.selectedId,
-                    onTap: () => widget.onSelect(n.id),
-                    width: _cardW,
-                    height: _cardH,
+                  left: 8,
+                  top: (_routed.height / 2) - 18,
+                  child: _EdgeScrollButton(
+                    icon: Icons.chevron_left,
+                    tooltip: 'Scroll left',
+                    onTap: () => _scrollBy(-_colStep),
+                  ),
+                ),
+              if (_canScrollRight)
+                Positioned(
+                  right: 8,
+                  top: (_routed.height / 2) - 18,
+                  child: _EdgeScrollButton(
+                    icon: Icons.chevron_right,
+                    tooltip: 'Scroll right',
+                    onTap: () => _scrollBy(_colStep),
                   ),
                 ),
             ],
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 
@@ -1412,7 +1523,40 @@ class _ActiveDotFlowPainter extends CustomPainter {
       !identical(oldDelegate.tracks, tracks) || oldDelegate.animation != animation;
 }
 
-class _DagKanbanBoard extends StatelessWidget {
+class _EdgeScrollButton extends StatelessWidget {
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  const _EdgeScrollButton({
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: AppTheme.surfaceElevated.withValues(alpha: 0.92),
+        shape: CircleBorder(side: BorderSide(color: AppTheme.borderBright)),
+        elevation: 6,
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: SizedBox(
+            width: 34,
+            height: 34,
+            child: Icon(icon, size: 20, color: Colors.white),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DagKanbanBoard extends StatefulWidget {
   final List<DAGNode> nodes;
   final Map<String, String> taskGoalTitles;
   final String? selectedId;
@@ -1426,106 +1570,131 @@ class _DagKanbanBoard extends StatelessWidget {
   });
 
   @override
+  State<_DagKanbanBoard> createState() => _DagKanbanBoardState();
+}
+
+class _DagKanbanBoardState extends State<_DagKanbanBoard> {
+  final ScrollController _hScrollCtrl = ScrollController();
+
+  @override
+  void dispose() {
+    _hScrollCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     const columns = ['todo', 'ready', 'in_progress', 'blocked', 'done'];
-    return ListView(
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.all(16),
-      children: [
-        for (final col in columns)
-          Builder(
-            builder: (context) {
-              final colColor = AppTheme.dagStatusColor(col);
-              final colNodes = nodes.where((x) => x.kind != 'goal' && x.status == col).toList();
-              return Container(
-                width: 266,
-                margin: const EdgeInsets.only(right: 12),
-                decoration: BoxDecoration(
-                  color: AppTheme.surfaceElevated,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: AppTheme.border),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Container(
-                      height: 3,
-                      decoration: BoxDecoration(
-                        color: colColor,
-                        borderRadius: const BorderRadius.vertical(top: Radius.circular(14)),
-                      ),
+    return ScrollConfiguration(
+      behavior: const _HorizontalDragScrollBehavior(),
+      child: Scrollbar(
+        controller: _hScrollCtrl,
+        thumbVisibility: true,
+        trackVisibility: true,
+        interactive: true,
+        scrollbarOrientation: ScrollbarOrientation.bottom,
+        child: ListView(
+          controller: _hScrollCtrl,
+          primary: false,
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
+          children: [
+            for (final col in columns)
+              Builder(
+                builder: (context) {
+                  final colColor = AppTheme.dagStatusColor(col);
+                  final colNodes = widget.nodes.where((x) => x.kind != 'goal' && x.status == col).toList();
+                  return Container(
+                    width: 266,
+                    margin: const EdgeInsets.only(right: 12),
+                    decoration: BoxDecoration(
+                      color: AppTheme.surfaceElevated,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: AppTheme.border),
                     ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
-                      child: Row(
-                        children: [
-                          StatusBadge(label: col.toUpperCase(), color: colColor, dot: true),
-                          const Spacer(),
-                          Text(
-                            '${colNodes.length}',
-                            style: AppTheme.monoStyle.copyWith(fontSize: 11, color: Colors.white54),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Container(
+                          height: 3,
+                          decoration: BoxDecoration(
+                            color: colColor,
+                            borderRadius: const BorderRadius.vertical(top: Radius.circular(14)),
                           ),
-                        ],
-                      ),
-                    ),
-                    const Divider(),
-                    Expanded(
-                      child: ListView(
-                        padding: const EdgeInsets.all(10),
-                        children: [
-                          for (final n in colNodes)
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 8),
-                              child: _AnimatedDashedBorder(
-                                active: n.status == 'in_progress',
-                                color: n.id == selectedId ? AppTheme.accent : colColor,
-                                selected: n.id == selectedId,
-                                borderRadius: 12,
-                                child: HoverCard(
-                                  accentColor: colColor,
-                                  highlighted: n.id == selectedId,
-                                  borderRadius: 12,
-                                  padding: const EdgeInsets.all(11),
-                                  onTap: () => onSelect(n.id),
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      if (taskGoalTitles[n.id] != null) ...[
-                                        StatusBadge(
-                                          label: taskGoalTitles[n.id]!,
-                                          color: AppTheme.gold,
-                                          icon: Icons.flag_outlined,
-                                        ),
-                                        const SizedBox(height: 6),
-                                      ],
-                                      Text(n.title, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                                      const SizedBox(height: 6),
-                                      Row(
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+                          child: Row(
+                            children: [
+                              StatusBadge(label: col.toUpperCase(), color: colColor, dot: true),
+                              const Spacer(),
+                              Text(
+                                '${colNodes.length}',
+                                style: AppTheme.monoStyle.copyWith(fontSize: 11, color: Colors.white54),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const Divider(),
+                        Expanded(
+                          child: ListView(
+                            padding: const EdgeInsets.all(10),
+                            children: [
+                              for (final n in colNodes)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 8),
+                                  child: _AnimatedDashedBorder(
+                                    active: n.status == 'in_progress',
+                                    color: n.id == widget.selectedId ? AppTheme.accent : colColor,
+                                    selected: n.id == widget.selectedId,
+                                    borderRadius: 12,
+                                    child: HoverCard(
+                                      accentColor: colColor,
+                                      highlighted: n.id == widget.selectedId,
+                                      borderRadius: 12,
+                                      padding: const EdgeInsets.all(11),
+                                      onTap: () => widget.onSelect(n.id),
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
                                         children: [
-                                          if (n.ownerRoleSlug.isNotEmpty) ...[
-                                            RoleAvatar(slug: n.ownerRoleSlug, size: 16),
-                                            const SizedBox(width: 5),
+                                          if (widget.taskGoalTitles[n.id] != null) ...[
+                                            StatusBadge(
+                                              label: widget.taskGoalTitles[n.id]!,
+                                              color: AppTheme.gold,
+                                              icon: Icons.flag_outlined,
+                                            ),
+                                            const SizedBox(height: 6),
                                           ],
-                                          Text(
-                                            '${n.kind} · @${n.ownerRoleSlug.isEmpty ? "none" : n.ownerRoleSlug}',
-                                            style: const TextStyle(fontSize: 11, color: Colors.white54),
+                                          Text(n.title, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                                          const SizedBox(height: 6),
+                                          Row(
+                                            children: [
+                                              if (n.ownerRoleSlug.isNotEmpty) ...[
+                                                RoleAvatar(slug: n.ownerRoleSlug, size: 16),
+                                                const SizedBox(width: 5),
+                                              ],
+                                              Text(
+                                                '${n.kind} · @${n.ownerRoleSlug.isEmpty ? "none" : n.ownerRoleSlug}',
+                                                style: const TextStyle(fontSize: 11, color: Colors.white54),
+                                              ),
+                                            ],
                                           ),
                                         ],
                                       ),
-                                    ],
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ),
-                        ],
-                      ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
-                  ],
-                ),
-              );
-            },
-          ),
-      ],
+                  );
+                },
+              ),
+          ],
+        ),
+      ),
     );
   }
 }

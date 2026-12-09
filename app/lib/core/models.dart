@@ -546,6 +546,7 @@ class ActivityEvent {
   final String targetId;
   final bool crossDomain;
   final String summary;
+  final Map<String, dynamic> payload;
   final DateTime createdAt;
 
   ActivityEvent({
@@ -557,6 +558,7 @@ class ActivityEvent {
     required this.targetId,
     required this.crossDomain,
     required this.summary,
+    this.payload = const {},
     required this.createdAt,
   });
 
@@ -569,6 +571,9 @@ class ActivityEvent {
         targetId: j['target_id'] as String? ?? '',
         crossDomain: j['cross_domain'] as bool? ?? false,
         summary: j['summary'] as String? ?? '',
+        payload: j['payload'] is Map<String, dynamic>
+            ? j['payload'] as Map<String, dynamic>
+            : const {},
         createdAt: DateTime.tryParse(j['created_at'] as String? ?? '') ?? DateTime.now(),
       );
 }

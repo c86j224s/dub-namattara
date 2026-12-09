@@ -3,6 +3,7 @@ package service_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -830,5 +831,59 @@ func TestChiefAutopilotAndBulkMentions(t *testing.T) {
 	remaining, err := svc.ListMentions(ctx, proj.ID, "human", "unread", 10)
 	if err != nil || len(remaining) != 0 {
 		t.Fatalf("expected 0 unread human mentions after bulk resolve, got %d err=%v", len(remaining), err)
+	}
+}
+
+func TestLongKoreanBlackboardMentionNotTruncated(t *testing.T) {
+	ctx := context.Background()
+	db, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	svc := service.New(db, events.NewHub())
+
+	proj, _, err := svc.CreateProject(ctx, service.CreateProjectInput{Slug: "kr-msg", Name: "Korean Msg"})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	_, _, sessBE, err := svc.AttachSession(ctx, service.AttachSessionInput{
+		Project: proj.ID, Role: "backend", ClientType: "codex", AutoCreate: true,
+	})
+	if err != nil {
+		t.Fatalf("AttachSession: %v", err)
+	}
+
+	tailMarker := "[끝부분-검증]"
+	longBody := "@human " + strings.Repeat("긴 한국어 대화 카드 내용이 중간에 잘리지 않고 전체가 보여야 합니다. ", 12) + tailMarker
+	post, err := svc.CreateBlackboardPost(ctx, service.CreateBlackboardPostInput{
+		ProjectID:      proj.ID,
+		Title:          "긴 보고서",
+		Content:        longBody,
+		ActorSessionID: sessBE.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateBlackboardPost: %v", err)
+	}
+
+	page, err := svc.QueryMentions(ctx, service.QueryMentionsInput{ProjectID: proj.ID, TargetRole: "human"})
+	if err != nil || len(page.Mentions) != 1 {
+		t.Fatalf("QueryMentions: len=%d err=%v", len(page.Mentions), err)
+	}
+	got := page.Mentions[0]
+	if !strings.Contains(got.Message, tailMarker) || strings.HasSuffix(got.Message, "...") {
+		t.Fatalf("expected full untruncated Korean message, got %q", got.Message)
+	}
+
+	// Simulate a legacy truncated mention row and confirm QueryMentions recovers full text from blackboard_posts
+	if _, err := db.ExecContext(ctx, `UPDATE mentions SET message = ? WHERE id = ?`, "긴 보고서\n@human truncated...", got.ID); err != nil {
+		t.Fatalf("simulate legacy truncated mention: %v", err)
+	}
+	recovered, err := svc.QueryMentions(ctx, service.QueryMentionsInput{ProjectID: proj.ID, TargetRole: "human"})
+	if err != nil || len(recovered.Mentions) != 1 {
+		t.Fatalf("QueryMentions legacy recovery: len=%d err=%v", len(recovered.Mentions), err)
+	}
+	if recovered.Mentions[0].Message != post.Title+"\n"+longBody {
+		t.Fatalf("expected recovered full post text %q, got %q", post.Title+"\n"+longBody, recovered.Mentions[0].Message)
 	}
 }

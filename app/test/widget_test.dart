@@ -7,6 +7,7 @@ import 'package:dub_namattara_app/core/model_catalog.dart';
 import 'package:dub_namattara_app/core/models.dart';
 import 'package:dub_namattara_app/core/providers.dart';
 import 'package:dub_namattara_app/core/theme.dart';
+import 'package:dub_namattara_app/features/dag/dag_view.dart';
 
 void main() {
   testWidgets('AppShell renders 5 navigation views with empty project state', (WidgetTester tester) async {
@@ -147,4 +148,89 @@ void main() {
     expect(effortOptionsForAgent('codex'), contains('ultra'));
     expect(effortOptionsForAgent('claude'), isNot(contains('ultra')));
   });
+
+  testWidgets('DAG view supports horizontal scrolling for wide goal lanes', (WidgetTester tester) async {
+    final now = DateTime(2026, 12, 9);
+    final goal = DAGNode(
+      id: 'g-1',
+      projectId: 'p-1',
+      kind: 'goal',
+      title: 'Long Goal Chain',
+      description: '',
+      status: 'todo',
+      priority: 1,
+      ownerRoleId: 'r-1',
+      ownerRoleSlug: 'chief',
+      claimedBySessionId: '',
+      revision: 1,
+      updatedAt: now,
+    );
+    final tasks = [
+      for (var i = 1; i <= 6; i++)
+        DAGNode(
+          id: 't-$i',
+          projectId: 'p-1',
+          kind: 'task',
+          title: 'Step $i',
+          description: '',
+          status: i == 1 ? 'done' : 'todo',
+          priority: 1,
+          ownerRoleId: 'r-2',
+          ownerRoleSlug: 'backend',
+          claimedBySessionId: '',
+          revision: 1,
+          updatedAt: now,
+        ),
+    ];
+    final edges = [
+      for (var i = 1; i <= 6; i++)
+        DAGEdge(id: 'e-p-$i', fromNodeId: 'g-1', toNodeId: 't-$i', relation: 'parent_of'),
+      for (var i = 2; i <= 6; i++)
+        DAGEdge(id: 'e-d-$i', fromNodeId: 't-$i', toNodeId: 't-${i - 1}', relation: 'depends_on'),
+    ];
+
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          selectedProjectIdProvider.overrideWith(_FixedProjectNotifier.new),
+          rolesProvider.overrideWith((ref) async => <Role>[]),
+          dagProvider.overrideWith(
+            (ref) async => DAGData(nodes: [goal, ...tasks], edges: edges, links: const []),
+          ),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: const Scaffold(body: DagView()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final scrollerFinder = find.byWidgetPredicate(
+      (w) => w is SingleChildScrollView && w.scrollDirection == Axis.horizontal,
+    );
+    expect(scrollerFinder, findsOneWidget);
+
+    final scroller = tester.widget<SingleChildScrollView>(scrollerFinder);
+    final ctrl = scroller.controller!;
+    expect(ctrl.position.maxScrollExtent, greaterThan(400));
+    expect(ctrl.offset, equals(0));
+
+    final rightBtn = find.byIcon(Icons.chevron_right);
+    expect(rightBtn, findsOneWidget);
+
+    await tester.tap(rightBtn);
+    await tester.pumpAndSettle();
+
+    expect(ctrl.offset, greaterThan(0));
+    expect(find.byIcon(Icons.chevron_left), findsOneWidget);
+  });
+}
+
+class _FixedProjectNotifier extends SelectedProjectNotifier {
+  @override
+  String? build() => 'p-1';
 }

@@ -190,12 +190,9 @@ func (s *Service) createMentionsFromText(ctx context.Context, projectID string, 
 	if len(slugs) == 0 {
 		return nil
 	}
-	excerpt := strings.TrimSpace(text)
-	if len(excerpt) > 240 {
-		excerpt = excerpt[:240] + "..."
-	}
+	msg := strings.TrimSpace(text)
 	for _, slug := range slugs {
-		if err := s.createMentionBySlug(ctx, projectID, actor, slug, sourceType, sourceID, excerpt); err != nil {
+		if err := s.createMentionBySlug(ctx, projectID, actor, slug, sourceType, sourceID, msg); err != nil {
 			return err
 		}
 	}

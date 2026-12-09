@@ -206,10 +206,13 @@ func (s *Service) QueryMentions(ctx context.Context, in QueryMentionsInput) (Men
 		limit = 50
 	}
 	q := `SELECT m.id, m.project_id, m.target_role_id, tr.slug, m.from_role_id, fr.slug, m.from_session_id,
-	             m.source_type, m.source_id, m.message, m.status, m.handled_by_session_id, m.read_at, m.created_at, m.updated_at
+	             m.source_type, m.source_id, m.message, m.status, m.handled_by_session_id, m.read_at, m.created_at, m.updated_at,
+	             bp.title, bp.content, wl.content
 	      FROM mentions m
 	      JOIN roles tr ON tr.id = m.target_role_id
 	      LEFT JOIN roles fr ON fr.id = m.from_role_id
+	      LEFT JOIN blackboard_posts bp ON m.source_type = 'blackboard' AND bp.id = m.source_id
+	      LEFT JOIN work_logs wl ON m.source_type = 'work_log' AND wl.id = m.source_id
 	      WHERE m.project_id = ?`
 	args := []any{proj.ID}
 	if strings.TrimSpace(in.Participant) != "" {
@@ -258,10 +261,30 @@ func (s *Service) QueryMentions(ctx context.Context, in QueryMentionsInput) (Men
 	for rows.Next() {
 		var m domain.Mention
 		var fID, fSlug, fSess, hSess, ra sql.NullString
+		var bpTitle, bpContent, wlContent sql.NullString
 		var st, ca, ua string
 		if err := rows.Scan(&m.ID, &m.ProjectID, &m.TargetRoleID, &m.TargetRoleSlug, &fID, &fSlug, &fSess,
-			&m.SourceType, &m.SourceID, &m.Message, &st, &hSess, &ra, &ca, &ua); err != nil {
+			&m.SourceType, &m.SourceID, &m.Message, &st, &hSess, &ra, &ca, &ua,
+			&bpTitle, &bpContent, &wlContent); err != nil {
 			return MentionPage{}, err
+		}
+		if strings.HasSuffix(m.Message, "...") {
+			switch m.SourceType {
+			case "blackboard":
+				if c := strings.TrimSpace(bpContent.String); c != "" {
+					full := c
+					if t := strings.TrimSpace(bpTitle.String); t != "" {
+						full = t + "\n" + c
+					}
+					if len(full) > len(m.Message) {
+						m.Message = full
+					}
+				}
+			case "work_log":
+				if c := strings.TrimSpace(wlContent.String); c != "" && len(c) > len(m.Message) {
+					m.Message = c
+				}
+			}
 		}
 		m.FromRoleID = fID.String
 		m.FromRoleSlug = fSlug.String

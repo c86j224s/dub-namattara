@@ -1,10 +1,25 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../core/models.dart';
 import '../../core/providers.dart';
 import '../../core/theme.dart';
 
 class ActivityView extends ConsumerWidget {
   const ActivityView({super.key});
+
+  String _displayText(ActivityEvent ev) {
+    if (ev.action == 'mention.created') {
+      final fullMsg = ev.payload['message'];
+      if (fullMsg is String && fullMsg.isNotEmpty) {
+        final colonIdx = ev.summary.indexOf(': ');
+        if (colonIdx > 0) {
+          return '${ev.summary.substring(0, colonIdx + 2)}$fullMsg';
+        }
+        return fullMsg;
+      }
+    }
+    return ev.summary;
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -136,11 +151,9 @@ class ActivityView extends ConsumerWidget {
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
                                       Expanded(
-                                        child: Text(
-                                          ev.summary,
-                                          maxLines: 3,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, height: 1.35),
+                                        child: SelectableText(
+                                          _displayText(ev),
+                                          style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, height: 1.4),
                                         ),
                                       ),
                                       if (isRejected) ...[
