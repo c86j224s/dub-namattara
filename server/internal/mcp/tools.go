@@ -99,10 +99,14 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 	}
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "role_attach",
-		Description: "Attach this agent session to a project role (multiple agents may attach to the same role concurrently; switches away from any previous role).",
+		Description: "Attach this agent session to a project role (only one active session is allowed per role; fails if already occupied by another session).",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in roleAttachIn) (*mcp.CallToolResult, any, error) {
 		state.mu.Lock()
 		prevSess := state.agentSessID
+		prevRoleID := state.roleID
+		prevRoleSlug := state.roleSlug
+		prevProjID := state.projectID
+		prevProjSlug := state.projectSlug
 		project := in.Project
 		if project == "" {
 			if state.hints.Project != "" {
@@ -114,10 +118,8 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 			}
 		}
 		cType := inferClientType(in.ClientType, state.hints.ClientType, req)
-		label := in.ClientLabel
-		if label == "" {
-			label = state.hints.ClientLabel
-		}
+		label := inferClientLabel(in.ClientLabel, state.hints.ClientLabel, req)
+		srcInfo := describeClientSource(req)
 		model := in.Model
 		if model == "" {
 			model = state.hints.Model
@@ -128,13 +130,18 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		}
 		state.mu.Unlock()
 
-		if prevSess != "" {
-			_, _ = s.svc.DetachSession(ctx, prevSess)
-		}
 		mcpID := ""
 		if req != nil && req.Session != nil {
 			mcpID = req.Session.ID()
 		}
+
+		sameRoleWithoutMCPID := prevSess != "" && mcpID == "" &&
+			(project == "" || project == prevProjSlug || project == prevProjID) &&
+			(strings.EqualFold(in.Role, prevRoleSlug) || in.Role == prevRoleID)
+		if sameRoleWithoutMCPID {
+			_, _ = s.svc.DetachSession(ctx, prevSess)
+		}
+
 		proj, role, sess, err := s.svc.AttachSession(ctx, service.AttachSessionInput{
 			Project:         project,
 			Role:            in.Role,
@@ -143,10 +150,14 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 			ClientLabel:     label,
 			Model:           model,
 			ReasoningEffort: effort,
+			SourceInfo:      srcInfo,
 			AutoCreate:      in.AutoCreate,
 		})
 		if err != nil {
 			return nil, nil, err
+		}
+		if prevSess != "" && !sameRoleWithoutMCPID && prevSess != sess.ID && !(mcpID != "" && prevRoleID == role.ID) {
+			_, _ = s.svc.DetachSession(ctx, prevSess)
 		}
 
 		state.mu.Lock()
@@ -787,12 +798,12 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		MentionID        string   `json:"mention_id,omitempty" jsonschema:"Single mention ID to update (when not using bulk fields)"`
 		MentionIDs       []string `json:"mention_ids,omitempty" jsonschema:"Bulk mention IDs to update together"`
 		AllUnreadForRole string   `json:"all_unread_for_role,omitempty" jsonschema:"Mark all unread mentions for this role slug/ID (e.g. 'human')"`
-		Status           string   `json:"status" jsonschema:"acked or resolved (or unread)"`
+		Status           string   `json:"status" jsonschema:"acked (seen / in-progress / on hold) or resolved (completed / done — use resolved once fully handled) or unread"`
 		Reply            string   `json:"reply,omitempty" jsonschema:"Optional reply sent back to the sender role (single mention_id only)"`
 	}
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "inbox_update",
-		Description: "Acknowledge/resolve a single mention (with optional reply) OR bulk-update mentions via mention_ids or all_unread_for_role (e.g. 'human').",
+		Description: "Update mention status (single with optional reply, OR bulk via mention_ids / all_unread_for_role='human'). Use status='acked' (ACKED) ONLY when work is in-progress, on hold, or awaiting follow-up; use status='resolved' (DONE) once handled, answered, approved, or no further action is needed.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in inboxUpdateIn) (*mcp.CallToolResult, any, error) {
 		b, err := s.resolveBinding(ctx, req, state, in.Project, true)
 		if err != nil {

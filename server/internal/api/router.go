@@ -139,7 +139,7 @@ func writeError(w http.ResponseWriter, err error) {
 		code = http.StatusBadRequest
 	case errors.Is(err, domain.ErrNotFound):
 		code = http.StatusNotFound
-	case errors.Is(err, domain.ErrConflict), errors.Is(err, domain.ErrCycleDetected):
+	case errors.Is(err, domain.ErrConflict), errors.Is(err, domain.ErrCycleDetected), errors.Is(err, domain.ErrRoleOccupied):
 		code = http.StatusConflict
 	case errors.Is(err, domain.ErrSessionDetached):
 		code = http.StatusGone
@@ -478,6 +478,15 @@ func (h *Handler) detachAllProjectSessions(w http.ResponseWriter, r *http.Reques
 		resp["tmux_error"] = tmuxErrMsg
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func tmuxWindowRunning(st tmux.ProjectStatus, roleID string) bool {
+	for _, w := range st.Windows {
+		if w.RoleID == roleID {
+			return w.Running
+		}
+	}
+	return false
 }
 
 func (h *Handler) getDAG(w http.ResponseWriter, r *http.Request) {
@@ -1140,6 +1149,10 @@ func (h *Handler) tmuxStart(w http.ResponseWriter, r *http.Request) {
 			writeError(w, err)
 			return
 		}
+		stBefore := h.tmux.Status(r.Context(), proj, []domain.Role{role}, hasHistory)
+		if !tmuxWindowRunning(stBefore, role.ID) {
+			_, _ = h.svc.DetachSessionsByLabel(r.Context(), proj.ID, role.ID, "tmux-"+role.Slug)
+		}
 		action, err := h.tmux.StartRole(r.Context(), proj, role, opts)
 		if err != nil {
 			writeError(w, err)
@@ -1169,6 +1182,12 @@ func (h *Handler) tmuxStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	stBefore := h.tmux.Status(r.Context(), proj, roles, hasHistory)
+	for _, role := range roles {
+		if tmux.IsLaunchableRole(role) && !tmuxWindowRunning(stBefore, role.ID) {
+			_, _ = h.svc.DetachSessionsByLabel(r.Context(), proj.ID, role.ID, "tmux-"+role.Slug)
+		}
+	}
 	res, err := h.tmux.StartAll(r.Context(), proj, roles, opts)
 	if err != nil {
 		writeError(w, err)

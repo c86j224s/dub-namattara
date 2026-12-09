@@ -23,7 +23,7 @@ func newTestService(t *testing.T) (*service.Service, *events.Hub) {
 	return service.New(db, hub), hub
 }
 
-func TestProjectRolesAndMultiSession(t *testing.T) {
+func TestProjectRolesSingleSessionPolicy(t *testing.T) {
 	ctx := context.Background()
 	svc, _ := newTestService(t)
 
@@ -50,24 +50,62 @@ func TestProjectRolesAndMultiSession(t *testing.T) {
 		t.Fatalf("UpsertRole: %v", err)
 	}
 
-	// Policy C: multiple concurrent active sessions allowed on the same Role
+	// Single active session per role: first attach succeeds
 	_, _, sess1, err := svc.AttachSession(ctx, service.AttachSessionInput{
-		Project:     "my-app",
-		Role:        "backend",
-		ClientType:  "codex",
-		ClientLabel: "codex-1",
+		Project:      "my-app",
+		Role:         "backend",
+		MCPSessionID: "mcp-1",
+		ClientType:   "codex",
+		ClientLabel:  "codex-1",
 	})
 	if err != nil {
 		t.Fatalf("AttachSession 1: %v", err)
 	}
-	_, _, sess2, err := svc.AttachSession(ctx, service.AttachSessionInput{
-		Project:     "my-app",
-		Role:        "backend",
-		ClientType:  "claude-code",
-		ClientLabel: "claude-2",
+
+	// Second distinct client trying to attach to the same occupied role must fail with ErrRoleOccupied
+	_, _, _, err = svc.AttachSession(ctx, service.AttachSessionInput{
+		Project:      "my-app",
+		Role:         "backend",
+		MCPSessionID: "mcp-2",
+		ClientType:   "claude-code",
+		ClientLabel:  "claude-2",
+		SourceInfo:   "client=claude-code@2.1",
+	})
+	if !errors.Is(err, domain.ErrRoleOccupied) {
+		t.Fatalf("expected ErrRoleOccupied when attaching second active session, got %v", err)
+	}
+
+	// Verify activity timeline logged the rejected attach with caller identity
+	acts, err := svc.ListActivity(ctx, proj.ID, false, 20)
+	if err != nil {
+		t.Fatalf("ListActivity: %v", err)
+	}
+	foundRejected := false
+	for _, a := range acts {
+		if a.Action == "session.attach_rejected" {
+			foundRejected = true
+			if a.Summary == "" || !containsSubstring(a.Summary, "claude-2") || !containsSubstring(a.Summary, "codex-1") {
+				t.Fatalf("unexpected attach_rejected summary: %q", a.Summary)
+			}
+		}
+	}
+	if !foundRejected {
+		t.Fatalf("expected session.attach_rejected activity event, got %+v", acts)
+	}
+
+	// Idempotent self-reattach with same MCPSessionID succeeds cleanly with 1 active session
+	_, _, sess1Reattached, err := svc.AttachSession(ctx, service.AttachSessionInput{
+		Project:      "my-app",
+		Role:         "backend",
+		MCPSessionID: "mcp-1",
+		ClientType:   "codex",
+		ClientLabel:  "codex-1",
 	})
 	if err != nil {
-		t.Fatalf("AttachSession 2: %v", err)
+		t.Fatalf("same-MCP reattach failed: %v", err)
+	}
+	if sess1Reattached.ID == sess1.ID {
+		t.Fatalf("expected new session ID on same-MCP reattach")
 	}
 
 	roles, err := svc.ListRoles(ctx, proj.ID)
@@ -80,18 +118,27 @@ func TestProjectRolesAndMultiSession(t *testing.T) {
 			foundBackend = &roles[i]
 		}
 	}
-	if foundBackend == nil || len(foundBackend.Sessions) != 2 {
-		t.Fatalf("expected 2 active sessions on backend role, got %+v", foundBackend)
+	if foundBackend == nil || len(foundBackend.Sessions) != 1 {
+		t.Fatalf("expected exactly 1 active session on backend role, got %+v", foundBackend)
 	}
 
-	if _, err := svc.DetachSession(ctx, sess1.ID); err != nil {
+	if _, err := svc.DetachSession(ctx, sess1Reattached.ID); err != nil {
 		t.Fatalf("DetachSession: %v", err)
 	}
-	if _, err := svc.CheckSessionActive(ctx, sess1.ID); !errors.Is(err, domain.ErrSessionDetached) {
+	if _, err := svc.CheckSessionActive(ctx, sess1Reattached.ID); !errors.Is(err, domain.ErrSessionDetached) {
 		t.Fatalf("expected ErrSessionDetached, got %v", err)
 	}
-	if _, err := svc.CheckSessionActive(ctx, sess2.ID); err != nil {
-		t.Fatalf("expected sess2 active, got %v", err)
+
+	// Now that backend is free, another client can attach
+	_, _, sess2, err := svc.AttachSession(ctx, service.AttachSessionInput{
+		Project:      "my-app",
+		Role:         "backend",
+		MCPSessionID: "mcp-2",
+		ClientType:   "claude-code",
+		ClientLabel:  "claude-2",
+	})
+	if err != nil {
+		t.Fatalf("AttachSession 2 after detach: %v", err)
 	}
 	if n, err := svc.DetachAllActiveSessions(ctx); err != nil || n != 1 {
 		t.Fatalf("expected DetachAllActiveSessions=1, got %d (err=%v)", n, err)
@@ -99,6 +146,17 @@ func TestProjectRolesAndMultiSession(t *testing.T) {
 	if _, err := svc.CheckSessionActive(ctx, sess2.ID); !errors.Is(err, domain.ErrSessionDetached) {
 		t.Fatalf("expected sess2 detached after startup cleanup, got %v", err)
 	}
+}
+
+func containsSubstring(haystack, needle string) bool {
+	return len(needle) == 0 || (len(haystack) >= len(needle) && func() bool {
+		for i := 0; i <= len(haystack)-len(needle); i++ {
+			if haystack[i:i+len(needle)] == needle {
+				return true
+			}
+		}
+		return false
+	}())
 }
 
 func TestDAGCycleAndReadyProgression(t *testing.T) {

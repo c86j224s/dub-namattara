@@ -206,6 +206,7 @@ type AttachSessionInput struct {
 	ClientLabel     string
 	Model           string
 	ReasoningEffort string
+	SourceInfo      string
 	AutoCreate      bool
 }
 
@@ -244,6 +245,64 @@ func (s *Service) AttachSession(ctx context.Context, in AttachSessionInput) (dom
 	if label == "" {
 		label = string(cType)
 	}
+	model := strings.TrimSpace(in.Model)
+	effort := strings.TrimSpace(in.ReasoningEffort)
+	sourceInfo := strings.TrimSpace(in.SourceInfo)
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return domain.Project{}, domain.Role{}, domain.AgentSession{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var existingID, existingMCPSessID, existingClientType, existingLabel, existingModel, existingAttachedAt string
+	qErr := tx.QueryRowContext(ctx,
+		`SELECT id, mcp_session_id, client_type, client_label, model, attached_at
+		 FROM agent_sessions
+		 WHERE project_id = ? AND role_id = ? AND status = 'active'
+		 LIMIT 1`,
+		proj.ID, role.ID,
+	).Scan(&existingID, &existingMCPSessID, &existingClientType, &existingLabel, &existingModel, &existingAttachedAt)
+	if qErr == nil {
+		if in.MCPSessionID != "" && existingMCPSessID == in.MCPSessionID {
+			if _, dErr := tx.ExecContext(ctx,
+				`UPDATE agent_sessions SET status = 'detached', detached_at = ? WHERE id = ?`,
+				formatTime(now), existingID,
+			); dErr != nil {
+				return domain.Project{}, domain.Role{}, domain.AgentSession{}, dErr
+			}
+		} else {
+			_ = tx.Rollback()
+			sourceSuffix := ""
+			if sourceInfo != "" {
+				sourceSuffix = fmt.Sprintf(" [%s]", sourceInfo)
+			}
+			s.recordActivity(ctx, proj.ID, Actor{RoleID: role.ID, RoleSlug: role.Slug, ClientType: cType},
+				"session.attach_rejected", "role", role.ID, false,
+				fmt.Sprintf("Rejected duplicate attach to @%s from %s (%s)%s — already occupied by %s (%s)",
+					role.Slug, label, cType, sourceSuffix, existingLabel, existingClientType),
+				map[string]any{
+					"role_slug":               role.Slug,
+					"attempt_client_type":     cType,
+					"attempt_client_label":    label,
+					"attempt_model":           model,
+					"attempt_mcp_session_id":  in.MCPSessionID,
+					"attempt_source":          sourceInfo,
+					"occupied_by_session_id":  existingID,
+					"occupied_by_label":       existingLabel,
+					"occupied_by_client_type": existingClientType,
+					"occupied_by_model":       existingModel,
+				},
+			)
+			return domain.Project{}, domain.Role{}, domain.AgentSession{}, fmt.Errorf(
+				"%w: role @%s is already occupied by active session %s (%s / %s, attached at %s); only one active session per role is allowed — stop retrying until the human operator detaches the existing session in the console",
+				domain.ErrRoleOccupied, role.Slug, existingID, existingLabel, existingClientType, existingAttachedAt,
+			)
+		}
+	} else if qErr != sql.ErrNoRows {
+		return domain.Project{}, domain.Role{}, domain.AgentSession{}, qErr
+	}
+
 	sess := domain.AgentSession{
 		ID:              newID(),
 		ProjectID:       proj.ID,
@@ -252,8 +311,8 @@ func (s *Service) AttachSession(ctx context.Context, in AttachSessionInput) (dom
 		MCPSessionID:    in.MCPSessionID,
 		ClientType:      cType,
 		ClientLabel:     label,
-		Model:           strings.TrimSpace(in.Model),
-		ReasoningEffort: strings.TrimSpace(in.ReasoningEffort),
+		Model:           model,
+		ReasoningEffort: effort,
 		LastTool:        "role_attach",
 		LastActionAt:    &now,
 		Status:          domain.SessionActive,
@@ -261,20 +320,35 @@ func (s *Service) AttachSession(ctx context.Context, in AttachSessionInput) (dom
 		LastSeenAt:      now,
 	}
 
-	_, err = s.db.ExecContext(ctx,
+	_, err = tx.ExecContext(ctx,
 		`INSERT INTO agent_sessions (id, project_id, role_id, mcp_session_id, client_type, client_label, model, reasoning_effort, last_tool, last_action_at, status, attached_at, last_seen_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
 		sess.ID, sess.ProjectID, sess.RoleID, sess.MCPSessionID, string(sess.ClientType), sess.ClientLabel,
 		sess.Model, sess.ReasoningEffort, sess.LastTool, formatTime(now), formatTime(now), formatTime(now),
 	)
 	if err != nil {
+		_ = tx.Rollback()
+		if strings.Contains(err.Error(), "UNIQUE") {
+			return domain.Project{}, domain.Role{}, domain.AgentSession{}, fmt.Errorf("%w: role @%s already has an active session", domain.ErrRoleOccupied, role.Slug)
+		}
+		return domain.Project{}, domain.Role{}, domain.AgentSession{}, err
+	}
+	if err := tx.Commit(); err != nil {
 		return domain.Project{}, domain.Role{}, domain.AgentSession{}, err
 	}
 
+	meta := map[string]any{
+		"role_slug":    role.Slug,
+		"client_type":  sess.ClientType,
+		"client_label": sess.ClientLabel,
+	}
+	if sourceInfo != "" {
+		meta["source"] = sourceInfo
+	}
 	s.recordActivity(ctx, proj.ID, Actor{RoleID: role.ID, RoleSlug: role.Slug, SessionID: sess.ID, ClientType: sess.ClientType},
 		"session.attached", "agent_session", sess.ID, false,
 		fmt.Sprintf("%s (%s) attached to @%s", sess.ClientLabel, sess.ClientType, role.Slug),
-		map[string]any{"role_slug": role.Slug, "client_type": sess.ClientType, "client_label": sess.ClientLabel},
+		meta,
 	)
 	return proj, role, sess, nil
 }

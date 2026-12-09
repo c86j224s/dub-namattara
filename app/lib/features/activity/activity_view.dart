@@ -73,7 +73,10 @@ class ActivityView extends ConsumerWidget {
                 itemBuilder: (context, idx) {
                   final ev = events[idx];
                   final clientCol = AppTheme.clientColor(ev.clientType);
-                  final nodeCol = ev.crossDomain ? AppTheme.amber : clientCol;
+                  final isRejected = ev.action == 'session.attach_rejected';
+                  final nodeCol = isRejected
+                      ? AppTheme.rose
+                      : (ev.crossDomain ? AppTheme.amber : clientCol);
                   final isFirst = idx == 0;
                   final isLast = idx == events.length - 1;
 
@@ -123,8 +126,8 @@ class ActivityView extends ConsumerWidget {
                           child: Padding(
                             padding: EdgeInsets.only(bottom: isLast ? 0 : 10),
                             child: HoverCard(
-                              accentColor: ev.crossDomain ? AppTheme.amber : nodeCol,
-                              highlighted: ev.crossDomain,
+                              accentColor: isRejected ? AppTheme.rose : (ev.crossDomain ? AppTheme.amber : nodeCol),
+                              highlighted: isRejected || ev.crossDomain,
                               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -140,7 +143,14 @@ class ActivityView extends ConsumerWidget {
                                           style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, height: 1.35),
                                         ),
                                       ),
-                                      if (ev.crossDomain) ...[
+                                      if (isRejected) ...[
+                                        const SizedBox(width: 8),
+                                        const StatusBadge(
+                                          label: 'BLOCKED',
+                                          color: AppTheme.rose,
+                                          icon: Icons.block,
+                                        ),
+                                      ] else if (ev.crossDomain) ...[
                                         const SizedBox(width: 8),
                                         const StatusBadge(
                                           label: 'CROSS-DOMAIN',

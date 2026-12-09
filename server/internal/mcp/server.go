@@ -108,6 +108,48 @@ func inferClientType(explicit, hint string, req *mcp.CallToolRequest) string {
 	return string(domain.ClientCustom)
 }
 
+func inferClientLabel(explicit, hint string, req *mcp.CallToolRequest) string {
+	for _, cand := range []string{explicit, hint} {
+		if v := strings.TrimSpace(cand); v != "" {
+			return v
+		}
+	}
+	if req != nil {
+		if info := req.ClientInfo(); info != nil {
+			name := strings.TrimSpace(info.Name)
+			ver := strings.TrimSpace(info.Version)
+			if name != "" && ver != "" {
+				return name + "/" + ver
+			}
+			if name != "" {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
+func describeClientSource(req *mcp.CallToolRequest) string {
+	var parts []string
+	if req != nil {
+		if info := req.ClientInfo(); info != nil {
+			name := strings.TrimSpace(info.Name)
+			ver := strings.TrimSpace(info.Version)
+			if name != "" && ver != "" {
+				parts = append(parts, "client="+name+"@"+ver)
+			} else if name != "" {
+				parts = append(parts, "client="+name)
+			}
+		}
+		if req.GetExtra() != nil {
+			if ua := strings.TrimSpace(req.GetExtra().Header.Get("User-Agent")); ua != "" {
+				parts = append(parts, "ua="+ua)
+			}
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
 func (s *Server) newBoundMCPServer(hints connectHints) *mcp.Server {
 	state := &sessionState{hints: hints}
 	srv := mcp.NewServer(&mcp.Implementation{
@@ -118,7 +160,9 @@ func (s *Server) newBoundMCPServer(hints connectHints) *mcp.Server {
 			"When the user refers to '운명의 서판' or 'Tablet of Destinies', they mean this MCP server. " +
 			"1) ROLE ATTACH & RECONNECT: If not attached via URL params — or immediately after any MCP reconnect, server restart, context compaction, or detached/unbound error — call role_attach(project, role, client_type, client_label, model, reasoning_effort) FIRST before calling any other tool, then retry your intended call. Never silently drop your role identity. " +
 			"2) Check inbox_list(status='unread') at session start, after completing each milestone, and BEFORE finishing any task. " +
-			"3) Whenever a tool response includes '_inbox', read and handle those mentions immediately and mark them via inbox_update. " +
+			"3) INBOX STATUSES (acked vs resolved): Whenever a tool response includes '_inbox' or inbox_list returns mentions, handle them and update via inbox_update: " +
+			"- Use status='acked' ONLY while a mention is acknowledged/in-progress, put on hold, or still awaiting follow-up/decision (shows as ACKED in the console). " +
+			"- Use status='resolved' as soon as the mention is handled, answered, approved/decided, or FYI-only with no further action needed (shows as DONE in the console). Never leave finished mentions stuck in 'acked'. " +
 			"4) STANDBY vs INTERACTIVE MODE: " +
 			"- Inner-loop worker roles (@backend, @frontend, @qa, etc.): do NOT stop or go idle after finishing a task while the session stays open and no new user instruction is given; continuously monitor via inbox_wait(timeout_seconds=120) (or your host's 2-minute schedule/timer), staying completely silent to the user when nothing arrives. " +
 			"- Outer-loop / interactive CLI sessions (@chief, or any raw Claude Code/Codex session conversing directly with the user): stay INTERACTIVE (on-demand) by default — complete the user's request and immediately return control to the prompt so the user can freely use native CLI harnesses. Only enter a continuous inbox_wait loop when the user explicitly requests monitoring/autopilot mode or when running as a dedicated background loop. " +
@@ -132,7 +176,7 @@ func (s *Server) newBoundMCPServer(hints connectHints) *mcp.Server {
 			"(b) An orchestrator/chief role (if present) curates project-wide knowledge, resolves duplicates via mode='supersede', marks outdated entries stale, and promotes reusable role memories via promote_to_project=true. " +
 			"8) CHIEF / OUTER-LOOP DELEGATION & AUTOPILOT: @chief is the outer-loop coordinator and human delegate. " +
 			"Use inbox_list(role='human', status='unread') to inspect @human's inbox without prematurely marking mentions read. " +
-			"When instructed by the user (e.g. 'brief my mentions', 'approve #1, hold #2, mark the rest read') OR when project autopilot=true and the decision fits within pinned Blackboard/Knowledge guardrails, use inbox_update (single mention_id with reply prefixed '[via @chief]', or bulk all_unread_for_role='human' / mention_ids) to handle @human's mentions. " +
+			"When instructed by the user (e.g. 'brief my mentions', 'approve #1, hold #2, mark the rest read') OR when project autopilot=true and the decision fits within pinned Blackboard/Knowledge guardrails, use inbox_update (single mention_id with reply prefixed '[via @chief]', or bulk all_unread_for_role='human' / mention_ids) to handle @human's mentions: mark approved/handled/FYI-read items as status='resolved' (DONE), and use status='acked' (ACKED) ONLY for items put on hold or still awaiting follow-up. " +
 			"When autopilot=false (Supervised mode), never auto-approve irreversible or high-impact decisions on @human's behalf — escalate them to @human.",
 	})
 	s.registerTools(srv, state)
@@ -159,17 +203,26 @@ func (s *Server) resolveBinding(ctx context.Context, req *mcp.CallToolRequest, s
 			mcpSessID = req.Session.ID()
 		}
 		cType := inferClientType("", state.hints.ClientType, req)
+		label := inferClientLabel("", state.hints.ClientLabel, req)
+		srcInfo := describeClientSource(req)
 		proj, role, sess, err := s.svc.AttachSession(ctx, service.AttachSessionInput{
 			Project:         state.hints.Project,
 			Role:            state.hints.Role,
 			MCPSessionID:    mcpSessID,
 			ClientType:      cType,
-			ClientLabel:     state.hints.ClientLabel,
+			ClientLabel:     label,
 			Model:           state.hints.Model,
 			ReasoningEffort: state.hints.ReasoningEffort,
+			SourceInfo:      srcInfo,
 			AutoCreate:      true,
 		})
-		if err == nil {
+		if err != nil {
+			if errors.Is(err, domain.ErrRoleOccupied) {
+				state.autoAttempt = false
+				state.mu.Unlock()
+				return resolvedBinding{}, err
+			}
+		} else {
 			state.projectID = proj.ID
 			state.projectSlug = proj.Slug
 			state.roleID = role.ID

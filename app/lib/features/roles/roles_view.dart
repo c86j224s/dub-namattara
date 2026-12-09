@@ -147,7 +147,7 @@ class _RolesViewState extends ConsumerState<RolesView> {
           icon: Icons.groups,
           iconColor: AppTheme.gold,
           title: 'Roles & Attached Agents',
-          subtitle: 'Soft-ownership domains with 1:N attachable heterogeneous LLM sessions',
+          subtitle: 'Soft-ownership domains with exclusive 1:1 attached heterogeneous LLM sessions',
           metrics: [
             MetricPill(label: 'roles', value: '${rolesList.length}', color: AppTheme.accent),
             MetricPill(
@@ -226,8 +226,24 @@ class _RolesViewState extends ConsumerState<RolesView> {
                     onEdit: () => _showRoleDialog(context, ref, projectId, existing: role, project: currentProject),
                     onConfig: () => _showMcpConfigDialog(context, ref, currentProject?.slug ?? projectId, role.slug),
                     onDetachSession: (sid) async {
-                      await ref.read(apiClientProvider).detachSession(projectId, sid);
-                      invalidateProjectData(ref);
+                      try {
+                        await ref.read(apiClientProvider).detachSession(projectId, sid);
+                        invalidateProjectData(ref);
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text('Detached session from @${role.slug}'),
+                              duration: const Duration(seconds: 2),
+                            ),
+                          );
+                        }
+                      } catch (e) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('Failed to detach @${role.slug}: $e')),
+                          );
+                        }
+                      }
                     },
                     onUpdateLauncher: role.isLaunchable
                         ? (next) => _updateRoleLauncher(
@@ -564,7 +580,7 @@ class _RoleCard extends StatelessWidget {
                                         const PulsingDot(color: AppTheme.emerald, size: 6, animate: true),
                                         const SizedBox(width: 5),
                                         Text(
-                                          'ONLINE · ${role.sessions.length}',
+                                          role.sessions.length == 1 ? 'ONLINE' : 'ONLINE · ${role.sessions.length}',
                                           style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: AppTheme.emerald),
                                         ),
                                       ],
@@ -1053,14 +1069,30 @@ class _SessionTelemetryTile extends StatelessWidget {
               ],
             ),
           ),
+          const SizedBox(width: 6),
           Tooltip(
-            message: 'Detach session',
+            message: 'Detach this session from role',
             child: InkWell(
-              borderRadius: BorderRadius.circular(999),
+              borderRadius: BorderRadius.circular(7),
               onTap: onDetach,
-              child: Padding(
-                padding: const EdgeInsets.all(4),
-                child: Icon(Icons.close, size: 14, color: col),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                decoration: BoxDecoration(
+                  color: AppTheme.rose.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(7),
+                  border: Border.all(color: AppTheme.rose.withValues(alpha: 0.5)),
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.link_off, size: 12, color: AppTheme.rose),
+                    SizedBox(width: 4),
+                    Text(
+                      'Detach',
+                      style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: AppTheme.rose),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

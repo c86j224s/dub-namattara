@@ -12,6 +12,7 @@ var (
 	ErrInvalidInput    = errors.New("invalid input")
 	ErrSessionDetached = errors.New("agent session is detached")
 	ErrUnboundSession  = errors.New("mcp session is not attached to a project and role")
+	ErrRoleOccupied    = errors.New("role already has an active session")
 )
 
 type ClientType string

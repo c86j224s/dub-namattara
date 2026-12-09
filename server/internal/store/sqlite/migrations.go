@@ -45,6 +45,18 @@ func Migrate(db *sql.DB) error {
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_agent_sessions_project_status ON agent_sessions(project_id, status);`,
 		`CREATE INDEX IF NOT EXISTS idx_agent_sessions_role_status ON agent_sessions(role_id, status);`,
+		`UPDATE agent_sessions
+		 SET status = 'detached', detached_at = COALESCE(detached_at, last_seen_at)
+		 WHERE status = 'active'
+		   AND id NOT IN (
+		     SELECT id FROM (
+		       SELECT id, ROW_NUMBER() OVER (PARTITION BY project_id, role_id ORDER BY attached_at DESC, rowid DESC) AS rn
+		       FROM agent_sessions
+		       WHERE status = 'active'
+		     ) WHERE rn = 1
+		   );`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_sessions_one_active_per_role
+		 ON agent_sessions(project_id, role_id) WHERE status = 'active';`,
 		`CREATE TABLE IF NOT EXISTS dag_nodes (
 			id TEXT PRIMARY KEY,
 			project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,

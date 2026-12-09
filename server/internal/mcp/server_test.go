@@ -90,9 +90,9 @@ func TestStreamableHTTPMultiAgentFlow(t *testing.T) {
 		return cs
 	}
 
-	// Two clients attached concurrently to 'backend', one to 'architect'
+	// Distinct roles: 'backend', 'frontend', and 'architect'
 	codex := connect("codex", baseURL+"?project=alpha&role=backend&client=codex&label=codex-1")
-	claude := connect("claude-code", baseURL+"?project=alpha&role=backend&client=claude-code&label=claude-2")
+	claude := connect("claude-code", baseURL+"?project=alpha&role=frontend&client=claude-code&label=claude-2")
 	agy := connect("antigravity", baseURL+"?project=alpha&role=architect&client=antigravity&label=agy-arch")
 
 	// Verify all 25 tools are registered
@@ -504,5 +504,75 @@ func TestMCPChiefProxyAndAutopilot(t *testing.T) {
 	})
 	if int(bulkOut["updated"].(float64)) != 1 {
 		t.Fatalf("expected updated=1 from bulk inbox_update, got %+v", bulkOut)
+	}
+}
+
+func TestMCPSingleActiveSessionPerRoleRejectsDuplicate(t *testing.T) {
+	ctx := context.Background()
+	db, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	svc := service.New(db, events.NewHub())
+	mcpSrv := mcpserver.New(svc)
+	httpClient := &http.Client{Transport: handlerRoundTripper{handler: mcpSrv}}
+
+	connect := func(url, clientName string) *mcp.ClientSession {
+		client := mcp.NewClient(&mcp.Implementation{Name: clientName, Version: "1.0.0"}, nil)
+		cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+			Endpoint:             url,
+			HTTPClient:           httpClient,
+			DisableStandaloneSSE: true,
+		}, nil)
+		if err != nil {
+			t.Fatalf("connect %s: %v", clientName, err)
+		}
+		t.Cleanup(func() { _ = cs.Close() })
+		return cs
+	}
+
+	assertOccupiedError := func(cs *mcp.ClientSession, tool string, args map[string]any) {
+		t.Helper()
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
+		var msg string
+		if err != nil {
+			msg = err.Error()
+		} else if res != nil && res.IsError && len(res.Content) > 0 {
+			if tc, ok := res.Content[0].(*mcp.TextContent); ok {
+				msg = tc.Text
+			}
+		} else {
+			t.Fatalf("expected occupied error for %s, got %+v", tool, res)
+		}
+		if !strings.Contains(msg, "already occupied") {
+			t.Fatalf("expected 'already occupied' in error for %s, got %q", tool, msg)
+		}
+	}
+
+	agent1 := connect("http://localhost:8787/mcp?project=alpha&role=backend", "codex")
+	_ = callToolJSON(t, agent1, "workspace_overview", map[string]any{})
+
+	// Stray agent configured with the same URL role hints must be blocked immediately
+	agent2 := connect("http://localhost:8787/mcp?project=alpha&role=backend", "stray-claude")
+	assertOccupiedError(agent2, "workspace_overview", map[string]any{})
+
+	// Shared-URL agent attached to @frontend fails to hijack @backend and retains @frontend
+	agent3 := connect("http://localhost:8787/mcp?project=alpha", "claude-code")
+	_ = callToolJSON(t, agent3, "role_attach", map[string]any{"role": "frontend", "auto_create": true})
+	assertOccupiedError(agent3, "role_attach", map[string]any{"role": "backend"})
+
+	ov := callToolJSON(t, agent3, "workspace_overview", map[string]any{})
+	actor, ok := ov["_actor"].(map[string]any)
+	if !ok || actor["role"] != "frontend" {
+		t.Fatalf("expected agent3 to retain @frontend session after failed switch, got %+v", ov)
+	}
+
+	// Once agent1 detaches, agent3 can take @backend
+	_ = callToolJSON(t, agent1, "role_detach", map[string]any{})
+	att := callToolJSON(t, agent3, "role_attach", map[string]any{"role": "backend"})
+	if att["attached"] != true {
+		t.Fatalf("expected agent3 to attach to @backend after agent1 detach, got %+v", att)
 	}
 }

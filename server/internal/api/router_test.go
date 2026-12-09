@@ -3,6 +3,7 @@ package api_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"dub-namattara/server/internal/api"
+	"dub-namattara/server/internal/domain"
 	"dub-namattara/server/internal/events"
 	"dub-namattara/server/internal/service"
 	"dub-namattara/server/internal/store/sqlite"
@@ -327,8 +329,8 @@ func TestProjectConnectionSummaryAndDetachAll(t *testing.T) {
 	}
 	if _, _, _, err := svc.AttachSession(ctx, service.AttachSessionInput{
 		Project: "alpha", Role: "backend", ClientType: "claude-code", ClientLabel: "claude-2",
-	}); err != nil {
-		t.Fatalf("attach alpha/backend #2: %v", err)
+	}); !errors.Is(err, domain.ErrRoleOccupied) {
+		t.Fatalf("expected ErrRoleOccupied for duplicate alpha/backend attach, got %v", err)
 	}
 	if _, _, _, err := svc.AttachSession(ctx, service.AttachSessionInput{
 		Project: "alpha", Role: "frontend", ClientType: "codex", ClientLabel: "codex-1",
@@ -376,7 +378,7 @@ func TestProjectConnectionSummaryAndDetachAll(t *testing.T) {
 
 	bySlug := fetchProjects()
 	alpha := bySlug["alpha"]
-	if alpha.ActiveRoles != 2 || alpha.ActiveSessions != 3 || alpha.HumanUnread != 1 ||
+	if alpha.ActiveRoles != 2 || alpha.ActiveSessions != 2 || alpha.HumanUnread != 1 ||
 		len(alpha.ConnectedRoleSlugs) != 2 || alpha.ConnectedRoleSlugs[0] != "backend" || alpha.ConnectedRoleSlugs[1] != "frontend" {
 		t.Fatalf("unexpected alpha summary: %+v", alpha)
 	}
@@ -400,8 +402,8 @@ func TestProjectConnectionSummaryAndDetachAll(t *testing.T) {
 	if err := json.Unmarshal(recDetach.Body.Bytes(), &detachRes); err != nil {
 		t.Fatalf("unmarshal detach-all: %v", err)
 	}
-	if detachRes.Detached != 3 || detachRes.TmuxStopped {
-		t.Fatalf("expected detached=3 tmux_stopped=false, got %+v", detachRes)
+	if detachRes.Detached != 2 || detachRes.TmuxStopped {
+		t.Fatalf("expected detached=2 tmux_stopped=false, got %+v", detachRes)
 	}
 
 	after := fetchProjects()

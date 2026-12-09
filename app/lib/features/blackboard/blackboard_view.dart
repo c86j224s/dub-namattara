@@ -314,7 +314,7 @@ class _BlackboardViewState extends ConsumerState<BlackboardView> {
           (m) => candidates.contains((m.group(1) ?? '').toLowerCase()),
         );
     final entries = _groupChatEntries(chatState.mentions, channel);
-    final holdCount = chatState.mentions.where((m) => m.targetRoleSlug == 'human' && m.status == 'acked').length;
+    final ackedCount = chatState.mentions.where((m) => m.targetRoleSlug == 'human' && m.status == 'acked').length;
     final onlineRoleSlugs = {for (final r in roles) if (r.sessions.isNotEmpty) r.slug};
 
     return Row(
@@ -634,9 +634,9 @@ class _BlackboardViewState extends ConsumerState<BlackboardView> {
                           const SizedBox(width: 8),
                           StatusBadge(label: '${unreadInbox.length} unread', color: const Color(0xFFEC4899), dot: true),
                         ],
-                        if (channel == 'human' && holdCount > 0) ...[
+                        if (channel == 'human' && ackedCount > 0) ...[
                           const SizedBox(width: 6),
-                          StatusBadge(label: '$holdCount hold', color: AppTheme.amber, dot: true),
+                          StatusBadge(label: '$ackedCount acked', color: AppTheme.amber, dot: true),
                         ],
                         const Spacer(),
                         Container(
@@ -1386,7 +1386,7 @@ class _IncomingChatBubble extends StatelessWidget {
       case 'unread':
         return ('UNREAD', const Color(0xFFEC4899));
       case 'acked':
-        return ('HOLD', const Color(0xFFF59E0B));
+        return ('ACKED', const Color(0xFFF59E0B));
       default:
         return ('DONE', const Color(0xFF10B981));
     }
@@ -1488,7 +1488,7 @@ class _IncomingChatBubble extends StatelessWidget {
                       ),
                       if (mention.status == 'unread')
                         Tooltip(
-                          message: 'Hold & tell sender to wait',
+                          message: 'Acknowledge as on hold & tell sender to wait',
                           child: OutlinedButton.icon(
                             style: OutlinedButton.styleFrom(
                               foregroundColor: const Color(0xFFF59E0B),
