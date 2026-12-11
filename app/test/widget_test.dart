@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -439,6 +440,98 @@ void main() {
     expect(find.text('Design Spec'), findsOneWidget);
     expect(find.text('Core Impl'), findsOneWidget);
     expect(find.text('QA Verification'), findsOneWidget);
+  });
+
+  testWidgets('DAG Graph dims non-adjacent nodes when hovering a task node', (WidgetTester tester) async {
+    final now = DateTime(2026, 12, 11);
+    final goal = DAGNode(
+      id: 'g-hover',
+      projectId: 'p-1',
+      kind: 'goal',
+      title: 'Hover Test Goal',
+      description: '',
+      status: 'ready',
+      priority: 1,
+      ownerRoleId: 'r-1',
+      ownerRoleSlug: 'chief',
+      claimedBySessionId: '',
+      revision: 1,
+      updatedAt: now,
+    );
+    final tasks = [
+      for (var i = 1; i <= 4; i++)
+        DAGNode(
+          id: 'th-$i',
+          projectId: 'p-1',
+          kind: 'task',
+          title: 'Hover Task $i',
+          description: '',
+          status: i == 1 ? 'done' : 'ready',
+          priority: 1,
+          ownerRoleId: 'r-2',
+          ownerRoleSlug: 'backend',
+          claimedBySessionId: '',
+          revision: 1,
+          updatedAt: now,
+        ),
+    ];
+    final edges = [
+      for (var i = 1; i <= 4; i++)
+        DAGEdge(id: 'ep-$i', fromNodeId: 'g-hover', toNodeId: 'th-$i', relation: 'parent_of'),
+      DAGEdge(id: 'eh-2', fromNodeId: 'th-2', toNodeId: 'th-1', relation: 'depends_on'),
+      DAGEdge(id: 'eh-3', fromNodeId: 'th-3', toNodeId: 'th-2', relation: 'handoff'),
+      DAGEdge(id: 'eh-4', fromNodeId: 'th-4', toNodeId: 'th-3', relation: 'depends_on'),
+    ];
+
+    await tester.binding.setSurfaceSize(const Size(1440, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          selectedProjectIdProvider.overrideWith(_FixedProjectNotifier.new),
+          rolesProvider.overrideWith((ref) async => <Role>[]),
+          dagProvider.overrideWith(
+            (ref) async => DAGData(nodes: [goal, ...tasks], edges: edges, links: const []),
+          ),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: const Scaffold(body: DagView()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    double opacityFor(String title) {
+      final ancestor = find.ancestor(
+        of: find.text(title),
+        matching: find.byType(AnimatedOpacity),
+      );
+      return tester.widget<AnimatedOpacity>(ancestor.first).opacity;
+    }
+
+    expect(opacityFor('Hover Task 1'), 1.0);
+    expect(opacityFor('Hover Task 2'), 1.0);
+    expect(opacityFor('Hover Task 3'), 1.0);
+    expect(opacityFor('Hover Task 4'), 1.0);
+
+    final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    addTearDown(gesture.removePointer);
+    await gesture.addPointer(location: Offset.zero);
+    await tester.pump();
+    await gesture.moveTo(tester.getCenter(find.text('Hover Task 2')));
+    await tester.pumpAndSettle();
+
+    expect(opacityFor('Hover Task 1'), 1.0);
+    expect(opacityFor('Hover Task 2'), 1.0);
+    expect(opacityFor('Hover Task 3'), 1.0);
+    expect(opacityFor('Hover Task 4'), closeTo(0.22, 0.001));
+
+    await gesture.moveTo(const Offset(4, 4));
+    await tester.pumpAndSettle();
+
+    expect(opacityFor('Hover Task 4'), 1.0);
   });
 }
 

@@ -912,6 +912,7 @@ class _LegendSwatchPainter extends CustomPainter {
 class _DagTaskCard extends StatelessWidget {
   final DAGNode node;
   final bool selected;
+  final bool hovered;
   final VoidCallback onTap;
   final double width;
   final double height;
@@ -919,6 +920,7 @@ class _DagTaskCard extends StatelessWidget {
   const _DagTaskCard({
     required this.node,
     required this.selected,
+    this.hovered = false,
     required this.onTap,
     this.width = 228.0,
     this.height = 98.0,
@@ -955,13 +957,15 @@ class _DagTaskCard extends StatelessWidget {
             border: node.status == 'in_progress'
                 ? null
                 : Border.all(
-                    color: selected ? AppTheme.accent : statusCol.withValues(alpha: 0.65),
-                    width: selected ? 2.4 : 1.2,
+                    color: selected
+                        ? AppTheme.accent
+                        : (hovered ? statusCol.withValues(alpha: 0.95) : statusCol.withValues(alpha: 0.65)),
+                    width: selected ? 2.4 : (hovered ? 1.8 : 1.2),
                   ),
             boxShadow: [
-              if (selected)
+              if (selected || hovered)
                 BoxShadow(
-                  color: AppTheme.accent.withValues(alpha: 0.25),
+                  color: (selected ? AppTheme.accent : statusCol).withValues(alpha: selected ? 0.25 : 0.24),
                   blurRadius: 16,
                 ),
             ],
@@ -1022,6 +1026,8 @@ class _DagTaskCard extends StatelessWidget {
 }
 
 class _StaticEdgeRender {
+  final String startId;
+  final String endId;
   final Path path;
   final Path? dashedPath;
   final Offset p1;
@@ -1032,6 +1038,8 @@ class _StaticEdgeRender {
   final Offset labelPos;
 
   const _StaticEdgeRender({
+    required this.startId,
+    required this.endId,
     required this.path,
     this.dashedPath,
     required this.p1,
@@ -1044,12 +1052,16 @@ class _StaticEdgeRender {
 }
 
 class _ActiveDotTrack {
+  final String startId;
+  final String endId;
   final List<Offset> points;
   final List<double> cumLengths;
   final double totalLength;
   final Color color;
 
   const _ActiveDotTrack({
+    required this.startId,
+    required this.endId,
     required this.points,
     required this.cumLengths,
     required this.totalLength,
@@ -1059,6 +1071,7 @@ class _ActiveDotTrack {
 
 class _RoutedLaneGraph {
   final Map<String, Offset> positions;
+  final Map<String, Set<String>> neighbors;
   final double width;
   final double height;
   final List<_StaticEdgeRender> staticEdges;
@@ -1066,6 +1079,7 @@ class _RoutedLaneGraph {
 
   const _RoutedLaneGraph({
     required this.positions,
+    required this.neighbors,
     required this.width,
     required this.height,
     required this.staticEdges,
@@ -1105,6 +1119,7 @@ class _LaneGraphCanvasState extends State<_LaneGraphCanvas> with SingleTickerPro
   final ScrollController _hScrollCtrl = ScrollController();
   AnimationController? _dotCtrl;
   late _RoutedLaneGraph _routed;
+  String? _hoveredNodeId;
   bool _canScrollLeft = false;
   bool _canScrollRight = false;
   double _lastViewportWidth = -1;
@@ -1155,8 +1170,16 @@ class _LaneGraphCanvasState extends State<_LaneGraphCanvas> with SingleTickerPro
       gridCoords: layout.gridCoords,
       rows: layout.rows,
     );
+    final neighbors = <String, Set<String>>{};
+    for (final e in widget.edges) {
+      if (positions.containsKey(e.fromNodeId) && positions.containsKey(e.toNodeId)) {
+        neighbors.putIfAbsent(e.fromNodeId, () => <String>{}).add(e.toNodeId);
+        neighbors.putIfAbsent(e.toNodeId, () => <String>{}).add(e.fromNodeId);
+      }
+    }
     _routed = _RoutedLaneGraph(
       positions: positions,
+      neighbors: neighbors,
       width: width,
       height: height,
       staticEdges: computed.staticEdges,
@@ -1190,6 +1213,9 @@ class _LaneGraphCanvasState extends State<_LaneGraphCanvas> with SingleTickerPro
   void didUpdateWidget(covariant _LaneGraphCanvas oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.tasks, widget.tasks) || !identical(oldWidget.edges, widget.edges)) {
+      if (_hoveredNodeId != null && !widget.tasks.any((t) => t.id == _hoveredNodeId)) {
+        _hoveredNodeId = null;
+      }
       _rebuildGraph();
       _scheduleScrollFlagSync();
     }
@@ -1206,6 +1232,7 @@ class _LaneGraphCanvasState extends State<_LaneGraphCanvas> with SingleTickerPro
 
   @override
   Widget build(BuildContext context) {
+    final focusedIds = _hoveredNodeId == null ? null : <String>{_hoveredNodeId!, ...?_routed.neighbors[_hoveredNodeId!]};
     return LayoutBuilder(
       builder: (context, constraints) {
         if ((constraints.maxWidth - _lastViewportWidth).abs() > 1.0) {
@@ -1250,7 +1277,10 @@ class _LaneGraphCanvasState extends State<_LaneGraphCanvas> with SingleTickerPro
                             RepaintBoundary(
                               child: CustomPaint(
                                 size: Size(_routed.width, _routed.height),
-                                painter: _StaticLaneEdgePainter(edges: _routed.staticEdges),
+                                painter: _StaticLaneEdgePainter(
+                                  edges: _routed.staticEdges,
+                                  focusedNodeId: _hoveredNodeId,
+                                ),
                               ),
                             ),
                             if (_dotCtrl != null && _routed.activeTracks.isNotEmpty)
@@ -1260,6 +1290,7 @@ class _LaneGraphCanvasState extends State<_LaneGraphCanvas> with SingleTickerPro
                                   painter: _ActiveDotFlowPainter(
                                     tracks: _routed.activeTracks,
                                     animation: _dotCtrl!,
+                                    focusedNodeId: _hoveredNodeId,
                                   ),
                                 ),
                               ),
@@ -1267,7 +1298,10 @@ class _LaneGraphCanvasState extends State<_LaneGraphCanvas> with SingleTickerPro
                               child: RepaintBoundary(
                                 child: CustomPaint(
                                   size: Size(_routed.width, _routed.height),
-                                  painter: _EdgeLabelPainter(edges: _routed.staticEdges),
+                                  painter: _EdgeLabelPainter(
+                                    edges: _routed.staticEdges,
+                                    focusedNodeId: _hoveredNodeId,
+                                  ),
                                 ),
                               ),
                             ),
@@ -1275,12 +1309,31 @@ class _LaneGraphCanvasState extends State<_LaneGraphCanvas> with SingleTickerPro
                               Positioned(
                                 left: _routed.positions[n.id]?.dx ?? _padLeft,
                                 top: _routed.positions[n.id]?.dy ?? _padTop,
-                                child: _DagTaskCard(
-                                  node: n,
-                                  selected: n.id == widget.selectedId,
-                                  onTap: () => widget.onSelect(n.id),
-                                  width: _cardW,
-                                  height: _cardH,
+                                child: MouseRegion(
+                                  cursor: SystemMouseCursors.click,
+                                  onEnter: (_) {
+                                    if (_hoveredNodeId != n.id) {
+                                      setState(() => _hoveredNodeId = n.id);
+                                    }
+                                  },
+                                  onExit: (_) {
+                                    if (_hoveredNodeId == n.id) {
+                                      setState(() => _hoveredNodeId = null);
+                                    }
+                                  },
+                                  child: AnimatedOpacity(
+                                    duration: const Duration(milliseconds: 140),
+                                    curve: Curves.easeOut,
+                                    opacity: (focusedIds != null && !focusedIds.contains(n.id)) ? 0.22 : 1.0,
+                                    child: _DagTaskCard(
+                                      node: n,
+                                      selected: n.id == widget.selectedId,
+                                      hovered: _hoveredNodeId == n.id,
+                                      onTap: () => widget.onSelect(n.id),
+                                      width: _cardW,
+                                      height: _cardH,
+                                    ),
+                                  ),
                                 ),
                               ),
                           ],
@@ -1461,7 +1514,7 @@ class _LaneGraphCanvasState extends State<_LaneGraphCanvas> with SingleTickerPro
     return out;
   }
 
-  static _ActiveDotTrack? _buildTrack(Path path, Color color) {
+  static _ActiveDotTrack? _buildTrack(Path path, Color color, String startId, String endId) {
     final pts = <Offset>[];
     final cum = <double>[];
     double baseOffset = 0.0;
@@ -1485,7 +1538,14 @@ class _LaneGraphCanvasState extends State<_LaneGraphCanvas> with SingleTickerPro
       baseOffset += total;
     }
     if (pts.length < 2 || baseOffset <= 4.0) return null;
-    return _ActiveDotTrack(points: pts, cumLengths: cum, totalLength: baseOffset, color: color);
+    return _ActiveDotTrack(
+      startId: startId,
+      endId: endId,
+      points: pts,
+      cumLengths: cum,
+      totalLength: baseOffset,
+      color: color,
+    );
   }
 
   ({List<_StaticEdgeRender> staticEdges, List<_ActiveDotTrack> activeTracks}) _computeRoutedEdges({
@@ -1686,6 +1746,8 @@ class _LaneGraphCanvasState extends State<_LaneGraphCanvas> with SingleTickerPro
       placedLabels.add(labelPos);
 
       staticEdges.add(_StaticEdgeRender(
+        startId: d.startId,
+        endId: d.endId,
         path: path,
         dashedPath: dashedPath,
         p1: p1,
@@ -1698,7 +1760,7 @@ class _LaneGraphCanvasState extends State<_LaneGraphCanvas> with SingleTickerPro
 
       if (d.isActiveDep) {
         final dotCol = _dagEdgeStyle(d.relation).activeColor;
-        final track = _buildTrack(path, dotCol);
+        final track = _buildTrack(path, dotCol, d.startId, d.endId);
         if (track != null) activeTracks.add(track);
       }
     }
@@ -1724,168 +1786,251 @@ void _drawDagArrowHead(Canvas canvas, Offset tip, Color color) {
 
 class _StaticLaneEdgePainter extends CustomPainter {
   final List<_StaticEdgeRender> edges;
+  final String? focusedNodeId;
 
-  const _StaticLaneEdgePainter({required this.edges});
+  const _StaticLaneEdgePainter({
+    required this.edges,
+    this.focusedNodeId,
+  });
 
-  @override
-  void paint(Canvas canvas, Size size) {
-    final glowPaint = Paint()
-      ..color = AppTheme.accent.withValues(alpha: 0.14)
-      ..strokeWidth = 4.5
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round
-      ..style = PaintingStyle.stroke;
+  bool _isConnected(_StaticEdgeRender e) =>
+      focusedNodeId == null || e.startId == focusedNodeId || e.endId == focusedNodeId;
 
-    final linePaint = Paint()
-      ..color = AppTheme.cyan.withValues(alpha: 0.52)
-      ..strokeWidth = 1.7
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round
-      ..style = PaintingStyle.stroke;
+  void _paintEdge(Canvas canvas, _StaticEdgeRender item, {required bool dimmed, required bool emphasized}) {
+    final alphaFactor = dimmed ? 0.16 : 1.0;
+    final strokeBoost = emphasized ? 0.6 : 0.0;
+    final portRadius = dimmed ? 2.0 : (emphasized ? 3.2 : 2.5);
 
-    final spawnedGuidePaint = Paint()
-      ..color = const Color(0xFFA855F7).withValues(alpha: 0.22)
-      ..strokeWidth = 1.4
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round
-      ..style = PaintingStyle.stroke;
+    if (item.isActiveDep) {
+      final activeCol = _dagEdgeStyle(item.relation).activeColor;
+      final lineAlpha = dimmed ? 0.08 : (emphasized ? 0.34 : 0.2);
+      canvas.drawPath(
+        item.path,
+        Paint()
+          ..color = activeCol.withValues(alpha: lineAlpha)
+          ..strokeWidth = 1.7 + strokeBoost
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round
+          ..style = PaintingStyle.stroke,
+      );
+      canvas.drawCircle(
+        item.p1,
+        dimmed ? 2.0 : (emphasized ? 3.4 : 3.0),
+        Paint()
+          ..color = activeCol.withValues(alpha: alphaFactor)
+          ..style = PaintingStyle.fill,
+      );
+      _drawDagArrowHead(canvas, item.p2, activeCol.withValues(alpha: alphaFactor));
+      return;
+    }
 
-    final handoffGlowPaint = Paint()
-      ..color = const Color(0xFF14B8A6).withValues(alpha: 0.14)
-      ..strokeWidth = 4.2
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round
-      ..style = PaintingStyle.stroke;
+    if (item.relation == 'spawned_from') {
+      const col = Color(0xFFA855F7);
+      canvas.drawPath(
+        item.path,
+        Paint()
+          ..color = col.withValues(alpha: (emphasized ? 0.34 : 0.22) * alphaFactor)
+          ..strokeWidth = 1.4 + strokeBoost
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round
+          ..style = PaintingStyle.stroke,
+      );
+      final dotPaint = Paint()
+        ..color = col.withValues(alpha: (emphasized ? 0.95 : 0.75) * alphaFactor)
+        ..style = PaintingStyle.fill;
+      for (final pt in item.staticDots) {
+        canvas.drawCircle(pt, emphasized ? 2.0 : 1.7, dotPaint);
+      }
+      canvas.drawCircle(
+        item.p1,
+        portRadius,
+        Paint()
+          ..color = col.withValues(alpha: 0.78 * alphaFactor)
+          ..style = PaintingStyle.fill,
+      );
+      _drawDagArrowHead(canvas, item.p2, col.withValues(alpha: (emphasized ? 0.98 : 0.85) * alphaFactor));
+      return;
+    }
 
-    final handoffDashPaint = Paint()
-      ..color = const Color(0xFF14B8A6).withValues(alpha: 0.72)
-      ..strokeWidth = 1.8
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round
-      ..style = PaintingStyle.stroke;
-
-    final portPaint = Paint()
-      ..color = AppTheme.cyan.withValues(alpha: 0.78)
-      ..style = PaintingStyle.fill;
-
-    final spawnedPortPaint = Paint()
-      ..color = const Color(0xFFA855F7).withValues(alpha: 0.78)
-      ..style = PaintingStyle.fill;
-
-    final handoffPortPaint = Paint()
-      ..color = const Color(0xFF14B8A6).withValues(alpha: 0.85)
-      ..style = PaintingStyle.fill;
-
-    final staticDotPaint = Paint()
-      ..color = const Color(0xFFA855F7).withValues(alpha: 0.75)
-      ..style = PaintingStyle.fill;
-
-    for (final item in edges) {
-      if (item.isActiveDep) {
-        final activeCol = _dagEdgeStyle(item.relation).activeColor;
+    if (item.relation == 'handoff') {
+      const col = Color(0xFF14B8A6);
+      const arrowCol = Color(0xFF2DD4BF);
+      if (!dimmed) {
         canvas.drawPath(
           item.path,
           Paint()
-            ..color = activeCol.withValues(alpha: 0.2)
-            ..strokeWidth = 1.7
+            ..color = col.withValues(alpha: emphasized ? 0.24 : 0.14)
+            ..strokeWidth = 4.2 + strokeBoost
             ..strokeCap = StrokeCap.round
             ..strokeJoin = StrokeJoin.round
             ..style = PaintingStyle.stroke,
         );
-        canvas.drawCircle(
-          item.p1,
-          3.0,
-          Paint()
-            ..color = activeCol
-            ..style = PaintingStyle.fill,
-        );
-        _drawDagArrowHead(canvas, item.p2, activeCol);
-      } else if (item.relation == 'spawned_from') {
-        canvas.drawPath(item.path, spawnedGuidePaint);
-        for (final pt in item.staticDots) {
-          canvas.drawCircle(pt, 1.7, staticDotPaint);
-        }
-        canvas.drawCircle(item.p1, 2.5, spawnedPortPaint);
-        _drawDagArrowHead(canvas, item.p2, const Color(0xFFA855F7).withValues(alpha: 0.85));
-      } else if (item.relation == 'handoff') {
-        canvas.drawPath(item.path, handoffGlowPaint);
-        canvas.drawPath(item.dashedPath ?? item.path, handoffDashPaint);
-        canvas.drawCircle(item.p1, 2.6, handoffPortPaint);
-        _drawDagArrowHead(canvas, item.p2, const Color(0xFF2DD4BF).withValues(alpha: 0.9));
-      } else {
-        canvas.drawPath(item.path, glowPaint);
-        canvas.drawPath(item.path, linePaint);
-        canvas.drawCircle(item.p1, 2.5, portPaint);
-        _drawDagArrowHead(canvas, item.p2, AppTheme.cyan.withValues(alpha: 0.85));
+      }
+      canvas.drawPath(
+        item.dashedPath ?? item.path,
+        Paint()
+          ..color = col.withValues(alpha: (emphasized ? 0.95 : 0.72) * alphaFactor)
+          ..strokeWidth = 1.8 + strokeBoost
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round
+          ..style = PaintingStyle.stroke,
+      );
+      canvas.drawCircle(
+        item.p1,
+        dimmed ? 2.0 : (emphasized ? 3.2 : 2.6),
+        Paint()
+          ..color = col.withValues(alpha: 0.85 * alphaFactor)
+          ..style = PaintingStyle.fill,
+      );
+      _drawDagArrowHead(canvas, item.p2, arrowCol.withValues(alpha: (emphasized ? 0.98 : 0.9) * alphaFactor));
+      return;
+    }
+
+    if (!dimmed) {
+      canvas.drawPath(
+        item.path,
+        Paint()
+          ..color = AppTheme.accent.withValues(alpha: emphasized ? 0.22 : 0.14)
+          ..strokeWidth = 4.5 + strokeBoost
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round
+          ..style = PaintingStyle.stroke,
+      );
+    }
+    canvas.drawPath(
+      item.path,
+      Paint()
+        ..color = AppTheme.cyan.withValues(alpha: (emphasized ? 0.92 : 0.52) * alphaFactor)
+        ..strokeWidth = 1.7 + strokeBoost
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..style = PaintingStyle.stroke,
+    );
+    canvas.drawCircle(
+      item.p1,
+      portRadius,
+      Paint()
+        ..color = AppTheme.cyan.withValues(alpha: 0.78 * alphaFactor)
+        ..style = PaintingStyle.fill,
+    );
+    _drawDagArrowHead(canvas, item.p2, AppTheme.cyan.withValues(alpha: (emphasized ? 0.98 : 0.85) * alphaFactor));
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (focusedNodeId == null) {
+      for (final item in edges) {
+        _paintEdge(canvas, item, dimmed: false, emphasized: false);
+      }
+      return;
+    }
+    for (final item in edges) {
+      if (!_isConnected(item)) {
+        _paintEdge(canvas, item, dimmed: true, emphasized: false);
+      }
+    }
+    for (final item in edges) {
+      if (_isConnected(item)) {
+        _paintEdge(canvas, item, dimmed: false, emphasized: true);
       }
     }
   }
 
   @override
-  bool shouldRepaint(covariant _StaticLaneEdgePainter oldDelegate) => !identical(oldDelegate.edges, edges);
+  bool shouldRepaint(covariant _StaticLaneEdgePainter oldDelegate) =>
+      !identical(oldDelegate.edges, edges) || oldDelegate.focusedNodeId != focusedNodeId;
 }
 
 class _EdgeLabelPainter extends CustomPainter {
   final List<_StaticEdgeRender> edges;
+  final String? focusedNodeId;
 
-  const _EdgeLabelPainter({required this.edges});
+  const _EdgeLabelPainter({
+    required this.edges,
+    this.focusedNodeId,
+  });
+
+  bool _isConnected(_StaticEdgeRender e) =>
+      focusedNodeId == null || e.startId == focusedNodeId || e.endId == focusedNodeId;
+
+  void _paintLabel(Canvas canvas, Size size, _StaticEdgeRender item, {required bool dimmed, required bool emphasized}) {
+    final style = _dagEdgeStyle(item.relation);
+    final alphaFactor = dimmed ? 0.16 : 1.0;
+    final col = item.isActiveDep ? style.activeColor : style.color;
+    final textColor = (item.isActiveDep ? style.activeColor : style.pillColor).withValues(alpha: alphaFactor);
+
+    final tp = TextPainter(
+      text: TextSpan(
+        text: style.label,
+        style: TextStyle(
+          fontSize: 9.5,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 0.25,
+          color: textColor,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+
+    const padX = 6.0;
+    const padY = 2.0;
+    final w = tp.width + padX * 2;
+    final h = tp.height + padY * 2;
+    final cx = item.labelPos.dx.clamp(w * 0.5 + 4.0, math.max(w * 0.5 + 4.0, size.width - w * 0.5 - 4.0)).toDouble();
+    final cy = item.labelPos.dy.clamp(h * 0.5 + 2.0, math.max(h * 0.5 + 2.0, size.height - h * 0.5 - 2.0)).toDouble();
+    final rect = Rect.fromCenter(center: Offset(cx, cy), width: w, height: h);
+    final rrect = RRect.fromRectAndRadius(rect, const Radius.circular(999));
+
+    canvas.drawRRect(
+      rrect,
+      Paint()
+        ..color = AppTheme.surface.withValues(alpha: dimmed ? 0.3 : 0.94)
+        ..style = PaintingStyle.fill,
+    );
+    canvas.drawRRect(
+      rrect,
+      Paint()
+        ..color = col.withValues(alpha: (emphasized ? 0.95 : (item.isActiveDep ? 0.9 : 0.72)) * alphaFactor)
+        ..strokeWidth = emphasized ? 1.3 : 1.0
+        ..style = PaintingStyle.stroke,
+    );
+    tp.paint(canvas, Offset(rect.left + padX, rect.top + padY));
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
-    final bgPaint = Paint()
-      ..color = AppTheme.surface.withValues(alpha: 0.94)
-      ..style = PaintingStyle.fill;
-
+    if (focusedNodeId == null) {
+      for (final item in edges) {
+        _paintLabel(canvas, size, item, dimmed: false, emphasized: false);
+      }
+      return;
+    }
     for (final item in edges) {
-      final style = _dagEdgeStyle(item.relation);
-      final col = item.isActiveDep ? style.activeColor : style.color;
-      final textColor = item.isActiveDep ? style.activeColor : style.pillColor;
-
-      final tp = TextPainter(
-        text: TextSpan(
-          text: style.label,
-          style: TextStyle(
-            fontSize: 9.5,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 0.25,
-            color: textColor,
-          ),
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout();
-
-      const padX = 6.0;
-      const padY = 2.0;
-      final w = tp.width + padX * 2;
-      final h = tp.height + padY * 2;
-      final cx = item.labelPos.dx.clamp(w * 0.5 + 4.0, math.max(w * 0.5 + 4.0, size.width - w * 0.5 - 4.0)).toDouble();
-      final cy = item.labelPos.dy.clamp(h * 0.5 + 2.0, math.max(h * 0.5 + 2.0, size.height - h * 0.5 - 2.0)).toDouble();
-      final rect = Rect.fromCenter(center: Offset(cx, cy), width: w, height: h);
-      final rrect = RRect.fromRectAndRadius(rect, const Radius.circular(999));
-
-      canvas.drawRRect(rrect, bgPaint);
-      canvas.drawRRect(
-        rrect,
-        Paint()
-          ..color = col.withValues(alpha: item.isActiveDep ? 0.9 : 0.72)
-          ..strokeWidth = 1.0
-          ..style = PaintingStyle.stroke,
-      );
-      tp.paint(canvas, Offset(rect.left + padX, rect.top + padY));
+      if (!_isConnected(item)) {
+        _paintLabel(canvas, size, item, dimmed: true, emphasized: false);
+      }
+    }
+    for (final item in edges) {
+      if (_isConnected(item)) {
+        _paintLabel(canvas, size, item, dimmed: false, emphasized: true);
+      }
     }
   }
 
   @override
-  bool shouldRepaint(covariant _EdgeLabelPainter oldDelegate) => !identical(oldDelegate.edges, edges);
+  bool shouldRepaint(covariant _EdgeLabelPainter oldDelegate) =>
+      !identical(oldDelegate.edges, edges) || oldDelegate.focusedNodeId != focusedNodeId;
 }
 
 class _ActiveDotFlowPainter extends CustomPainter {
   final List<_ActiveDotTrack> tracks;
   final Animation<double> animation;
+  final String? focusedNodeId;
 
   _ActiveDotFlowPainter({
     required this.tracks,
     required this.animation,
+    this.focusedNodeId,
   }) : super(repaint: animation);
 
   @override
@@ -1894,11 +2039,12 @@ class _ActiveDotFlowPainter extends CustomPainter {
     final shift = animation.value * dotSpacing;
 
     for (final track in tracks) {
+      final dimmed = focusedNodeId != null && track.startId != focusedNodeId && track.endId != focusedNodeId;
       final glowPaint = Paint()
-        ..color = track.color.withValues(alpha: 0.28)
+        ..color = track.color.withValues(alpha: dimmed ? 0.04 : 0.28)
         ..style = PaintingStyle.fill;
       final corePaint = Paint()
-        ..color = track.color
+        ..color = track.color.withValues(alpha: dimmed ? 0.14 : 1.0)
         ..style = PaintingStyle.fill;
 
       var segIdx = 0;
@@ -1920,7 +2066,9 @@ class _ActiveDotFlowPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _ActiveDotFlowPainter oldDelegate) =>
-      !identical(oldDelegate.tracks, tracks) || oldDelegate.animation != animation;
+      !identical(oldDelegate.tracks, tracks) ||
+      oldDelegate.animation != animation ||
+      oldDelegate.focusedNodeId != focusedNodeId;
 }
 
 class _EdgeScrollButton extends StatelessWidget {
