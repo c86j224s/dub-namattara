@@ -307,12 +307,12 @@ func BuildAgentCommand(mcpBaseURL string, proj domain.Project, role domain.Role,
 	var prompt string
 	if resume {
 		prompt = fmt.Sprintf(
-			"Resuming your session on dub-namattara project %q as role '@%s'. Call role_attach(project=%q, role=%q, client_type=%q, client_label=%q) first to re-bind after reconnect, check inbox_list(status='unread') and workspace_overview, continue pending work, and stay on standby polling inbox_wait(timeout_seconds=120).",
+			"Resuming your session on dub-namattara project %q as role '@%s'. Call role_attach(project=%q, role=%q, client_type=%q, client_label=%q) first to re-bind after reconnect, check inbox_list(status='unread') and workspace_overview, continue pending work, and stay on standby polling inbox_wait(timeout_seconds=120). If you ever get blocked by a tool, permission, environment error, or missing decision, report the blocker via mention_send (to @chief or @human) and/or work_log_add(kind='blocker'), do NOT end your turn idle, and immediately keep calling inbox_wait(timeout_seconds=120) until unblocked.",
 			proj.Slug, role.Slug, proj.Slug, role.Slug, clientType, label,
 		)
 	} else {
 		prompt = fmt.Sprintf(
-			"You are working on dub-namattara project %q as role '@%s'. Ensure attached via role_attach(project=%q, role=%q, client_type=%q, client_label=%q) if needed, check workspace_overview and inbox_list(status='unread') now, handle any unread mentions or ready tasks assigned to @%s, and then stay on standby polling inbox_wait(timeout_seconds=120).",
+			"You are working on dub-namattara project %q as role '@%s'. Ensure attached via role_attach(project=%q, role=%q, client_type=%q, client_label=%q) if needed, check workspace_overview and inbox_list(status='unread') now, handle any unread mentions or ready tasks assigned to @%s, and then stay on standby polling inbox_wait(timeout_seconds=120). If you ever get blocked by a tool, permission, environment error, or missing decision, report the blocker via mention_send (to @chief or @human) and/or work_log_add(kind='blocker'), do NOT end your turn idle, and immediately keep calling inbox_wait(timeout_seconds=120) until unblocked.",
 			proj.Slug, role.Slug, proj.Slug, role.Slug, clientType, label, role.Slug,
 		)
 	}

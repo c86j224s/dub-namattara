@@ -13,6 +13,11 @@ import (
 	"dub-namattara/server/internal/tmux"
 )
 
+func isInnerLoopWorker(roleSlug string) bool {
+	slug := strings.ToLower(strings.TrimSpace(roleSlug))
+	return slug != "" && slug != "chief" && slug != "human"
+}
+
 func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 	// 1. workspace_overview
 	type workspaceOverviewIn struct {
@@ -394,7 +399,11 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		if err != nil {
 			return nil, nil, err
 		}
-		return s.respond(ctx, b, map[string]any{"node": node})
+		payload := map[string]any{"node": node}
+		if st == domain.DAGStatusBlocked && isInnerLoopWorker(b.RoleSlug) {
+			payload["next_action"] = "If blocked, ensure details are logged via work_log_add(kind='blocker') and/or reported via mention_send (to @chief or @human), do NOT end your turn idle, and immediately call inbox_wait(timeout_seconds=120) so you wake up when unblocked."
+		}
+		return s.respond(ctx, b, payload)
 	})
 
 	// 11. work_log_add
@@ -425,7 +434,11 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		if err != nil {
 			return nil, nil, err
 		}
-		return s.respond(ctx, b, map[string]any{"work_log": wl})
+		payload := map[string]any{"work_log": wl}
+		if domain.WorkLogKind(in.Kind) == domain.WorkLogBlocker && isInnerLoopWorker(b.RoleSlug) {
+			payload["next_action"] = "Blocker logged. Notify @chief or @human via mention_send if help is needed, do NOT end your turn idle, and immediately call inbox_wait(timeout_seconds=120) until unblocked."
+		}
+		return s.respond(ctx, b, payload)
 	})
 
 	// 12. knowledge_upsert
@@ -760,7 +773,11 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 		if err != nil {
 			return nil, nil, err
 		}
-		return s.respond(ctx, b, map[string]any{"sent": true, "target_role": in.TargetRole})
+		payload := map[string]any{"sent": true, "target_role": in.TargetRole}
+		if isInnerLoopWorker(b.RoleSlug) {
+			payload["next_action"] = "If waiting on a reply or blocked (even after reporting a tool/permission/environment error), do NOT end your turn idle — immediately call inbox_wait(timeout_seconds=120) to stay reachable."
+		}
+		return s.respond(ctx, b, payload)
 	})
 
 	// 21. inbox_list
@@ -846,7 +863,7 @@ func (s *Server) registerTools(srv *mcp.Server, state *sessionState) {
 	}
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "inbox_wait",
-		Description: "Long-poll until an unread mention, blackboard post, or DAG update arrives for your role (default 120s). For @chief with project autopilot=true, also wakes on @human unread mentions.",
+		Description: "Long-poll until an unread mention, blackboard post, or DAG update arrives for your role (default 120s). Inner-loop workers must also immediately call inbox_wait after reporting any blocker or tool failure so they remain reachable for unblock instructions. For @chief with project autopilot=true, also wakes on @human unread mentions.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in inboxWaitIn) (*mcp.CallToolResult, any, error) {
 		b, err := s.resolveBinding(ctx, req, state, in.Project, true)
 		if err != nil {

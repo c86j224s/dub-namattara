@@ -262,6 +262,14 @@ func TestBuildAgentCommandAllCLIs(t *testing.T) {
 	if err != nil || !strings.Contains(gbCont, "--continue") {
 		t.Fatalf("expected --continue for grok-build resume without session id: err=%v cmd=%s", err, gbCont)
 	}
+
+	for _, cmd := range []string{cmdFresh, cmdResume} {
+		for _, want := range []string{"report the blocker", "inbox_wait(timeout_seconds=120) until unblocked"} {
+			if !strings.Contains(cmd, want) {
+				t.Fatalf("launch prompt missing blocked standby directive %q:\n%s", want, cmd)
+			}
+		}
+	}
 }
 
 func TestManagerLifecycleAndForceKill(t *testing.T) {

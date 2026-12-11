@@ -20,6 +20,18 @@ class _HorizontalDragScrollBehavior extends MaterialScrollBehavior {
       };
 }
 
+class _TouchTrackpadScrollBehavior extends MaterialScrollBehavior {
+  const _TouchTrackpadScrollBehavior();
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => const {
+        PointerDeviceKind.touch,
+        PointerDeviceKind.trackpad,
+        PointerDeviceKind.stylus,
+        PointerDeviceKind.invertedStylus,
+      };
+}
+
 class DagView extends ConsumerStatefulWidget {
   const DagView({super.key});
 
@@ -1120,9 +1132,13 @@ class _LaneGraphCanvasState extends State<_LaneGraphCanvas> with SingleTickerPro
   AnimationController? _dotCtrl;
   late _RoutedLaneGraph _routed;
   String? _hoveredNodeId;
+  int? _activePanPointer;
+  bool _isDraggingCanvas = false;
   bool _canScrollLeft = false;
   bool _canScrollRight = false;
   double _lastViewportWidth = -1;
+
+  bool get _canPanHorizontally => _canScrollLeft || _canScrollRight;
 
   void _updateScrollFlags() {
     if (!mounted || !_hScrollCtrl.hasClients) return;
@@ -1252,118 +1268,172 @@ class _LaneGraphCanvasState extends State<_LaneGraphCanvas> with SingleTickerPro
               }
             }
           },
-          child: Stack(
-            children: [
-              ScrollConfiguration(
-                behavior: const _HorizontalDragScrollBehavior(),
-                child: Scrollbar(
-                  controller: _hScrollCtrl,
-                  thumbVisibility: true,
-                  trackVisibility: true,
-                  interactive: true,
-                  scrollbarOrientation: ScrollbarOrientation.bottom,
-                  child: SingleChildScrollView(
+          child: MouseRegion(
+            cursor: _isDraggingCanvas ? SystemMouseCursors.grabbing : MouseCursor.defer,
+            child: Stack(
+              children: [
+                ScrollConfiguration(
+                  behavior: const _TouchTrackpadScrollBehavior(),
+                  child: Scrollbar(
                     controller: _hScrollCtrl,
-                    primary: false,
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: SizedBox(
-                      width: _routed.width,
-                      height: _routed.height,
-                      child: DotGridBackground(
-                        dotColor: Colors.white.withValues(alpha: 0.04),
-                        child: Stack(
-                          children: [
-                            RepaintBoundary(
-                              child: CustomPaint(
-                                size: Size(_routed.width, _routed.height),
-                                painter: _StaticLaneEdgePainter(
-                                  edges: _routed.staticEdges,
-                                  focusedNodeId: _hoveredNodeId,
-                                ),
-                              ),
-                            ),
-                            if (_dotCtrl != null && _routed.activeTracks.isNotEmpty)
-                              RepaintBoundary(
-                                child: CustomPaint(
-                                  size: Size(_routed.width, _routed.height),
-                                  painter: _ActiveDotFlowPainter(
-                                    tracks: _routed.activeTracks,
-                                    animation: _dotCtrl!,
-                                    focusedNodeId: _hoveredNodeId,
-                                  ),
-                                ),
-                              ),
-                            IgnorePointer(
-                              child: RepaintBoundary(
-                                child: CustomPaint(
-                                  size: Size(_routed.width, _routed.height),
-                                  painter: _EdgeLabelPainter(
-                                    edges: _routed.staticEdges,
-                                    focusedNodeId: _hoveredNodeId,
-                                  ),
-                                ),
-                              ),
-                            ),
-                            for (final n in widget.tasks)
-                              Positioned(
-                                left: _routed.positions[n.id]?.dx ?? _padLeft,
-                                top: _routed.positions[n.id]?.dy ?? _padTop,
+                    thumbVisibility: true,
+                    trackVisibility: true,
+                    interactive: true,
+                    scrollbarOrientation: ScrollbarOrientation.bottom,
+                    child: SingleChildScrollView(
+                      controller: _hScrollCtrl,
+                      primary: false,
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: SizedBox(
+                        width: _routed.width,
+                        height: _routed.height,
+                        child: DotGridBackground(
+                          dotColor: Colors.white.withValues(alpha: 0.04),
+                          child: Stack(
+                            children: [
+                              Positioned.fill(
                                 child: MouseRegion(
-                                  cursor: SystemMouseCursors.click,
-                                  onEnter: (_) {
-                                    if (_hoveredNodeId != n.id) {
-                                      setState(() => _hoveredNodeId = n.id);
-                                    }
-                                  },
-                                  onExit: (_) {
-                                    if (_hoveredNodeId == n.id) {
-                                      setState(() => _hoveredNodeId = null);
-                                    }
-                                  },
-                                  child: AnimatedOpacity(
-                                    duration: const Duration(milliseconds: 140),
-                                    curve: Curves.easeOut,
-                                    opacity: (focusedIds != null && !focusedIds.contains(n.id)) ? 0.22 : 1.0,
-                                    child: _DagTaskCard(
-                                      node: n,
-                                      selected: n.id == widget.selectedId,
-                                      hovered: _hoveredNodeId == n.id,
-                                      onTap: () => widget.onSelect(n.id),
-                                      width: _cardW,
-                                      height: _cardH,
+                                  cursor: _isDraggingCanvas
+                                      ? SystemMouseCursors.grabbing
+                                      : (_canPanHorizontally ? SystemMouseCursors.grab : MouseCursor.defer),
+                                  child: Listener(
+                                    behavior: HitTestBehavior.opaque,
+                                    onPointerDown: (event) {
+                                      if (event.kind == PointerDeviceKind.mouse &&
+                                          (event.buttons & kPrimaryMouseButton) != 0 &&
+                                          _hScrollCtrl.hasClients &&
+                                          _hScrollCtrl.position.maxScrollExtent > 0) {
+                                        setState(() {
+                                          _activePanPointer = event.pointer;
+                                          _isDraggingCanvas = true;
+                                          _hoveredNodeId = null;
+                                        });
+                                      }
+                                    },
+                                    onPointerMove: (event) {
+                                      if (event.pointer != _activePanPointer || !_hScrollCtrl.hasClients) return;
+                                      final pos = _hScrollCtrl.position;
+                                      final next = (pos.pixels - event.delta.dx).clamp(0.0, pos.maxScrollExtent);
+                                      if (next != pos.pixels) {
+                                        _hScrollCtrl.jumpTo(next);
+                                      }
+                                    },
+                                    onPointerUp: (event) {
+                                      if (event.pointer == _activePanPointer) {
+                                        setState(() {
+                                          _activePanPointer = null;
+                                          _isDraggingCanvas = false;
+                                        });
+                                      }
+                                    },
+                                    onPointerCancel: (event) {
+                                      if (event.pointer == _activePanPointer) {
+                                        setState(() {
+                                          _activePanPointer = null;
+                                          _isDraggingCanvas = false;
+                                        });
+                                      }
+                                    },
+                                    child: const ColoredBox(color: Colors.transparent),
+                                  ),
+                                ),
+                              ),
+                              IgnorePointer(
+                                child: RepaintBoundary(
+                                  child: CustomPaint(
+                                    size: Size(_routed.width, _routed.height),
+                                    painter: _StaticLaneEdgePainter(
+                                      edges: _routed.staticEdges,
+                                      focusedNodeId: _hoveredNodeId,
                                     ),
                                   ),
                                 ),
                               ),
-                          ],
+                              if (_dotCtrl != null && _routed.activeTracks.isNotEmpty)
+                                IgnorePointer(
+                                  child: RepaintBoundary(
+                                    child: CustomPaint(
+                                      size: Size(_routed.width, _routed.height),
+                                      painter: _ActiveDotFlowPainter(
+                                        tracks: _routed.activeTracks,
+                                        animation: _dotCtrl!,
+                                        focusedNodeId: _hoveredNodeId,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              IgnorePointer(
+                                child: RepaintBoundary(
+                                  child: CustomPaint(
+                                    size: Size(_routed.width, _routed.height),
+                                    painter: _EdgeLabelPainter(
+                                      edges: _routed.staticEdges,
+                                      focusedNodeId: _hoveredNodeId,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              for (final n in widget.tasks)
+                                Positioned(
+                                  left: _routed.positions[n.id]?.dx ?? _padLeft,
+                                  top: _routed.positions[n.id]?.dy ?? _padTop,
+                                  child: MouseRegion(
+                                    cursor: _isDraggingCanvas ? SystemMouseCursors.grabbing : SystemMouseCursors.click,
+                                    onEnter: (_) {
+                                      if (!_isDraggingCanvas && _hoveredNodeId != n.id) {
+                                        setState(() => _hoveredNodeId = n.id);
+                                      }
+                                    },
+                                    onExit: (_) {
+                                      if (_hoveredNodeId == n.id) {
+                                        setState(() => _hoveredNodeId = null);
+                                      }
+                                    },
+                                    child: AnimatedOpacity(
+                                      duration: const Duration(milliseconds: 140),
+                                      curve: Curves.easeOut,
+                                      opacity: (focusedIds != null && !focusedIds.contains(n.id)) ? 0.22 : 1.0,
+                                      child: _DagTaskCard(
+                                        node: n,
+                                        selected: n.id == widget.selectedId,
+                                        hovered: _hoveredNodeId == n.id,
+                                        onTap: () => widget.onSelect(n.id),
+                                        width: _cardW,
+                                        height: _cardH,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
                   ),
                 ),
-              ),
-              if (_canScrollLeft)
-                Positioned(
-                  left: 8,
-                  top: (_routed.height / 2) - 18,
-                  child: _EdgeScrollButton(
-                    icon: Icons.chevron_left,
-                    tooltip: 'Scroll left',
-                    onTap: () => _scrollBy(-_colStep),
+                if (_canScrollLeft)
+                  Positioned(
+                    left: 8,
+                    top: (_routed.height / 2) - 18,
+                    child: _EdgeScrollButton(
+                      icon: Icons.chevron_left,
+                      tooltip: 'Scroll left',
+                      onTap: () => _scrollBy(-_colStep),
+                    ),
                   ),
-                ),
-              if (_canScrollRight)
-                Positioned(
-                  right: 8,
-                  top: (_routed.height / 2) - 18,
-                  child: _EdgeScrollButton(
-                    icon: Icons.chevron_right,
-                    tooltip: 'Scroll right',
-                    onTap: () => _scrollBy(_colStep),
+                if (_canScrollRight)
+                  Positioned(
+                    right: 8,
+                    top: (_routed.height / 2) - 18,
+                    child: _EdgeScrollButton(
+                      icon: Icons.chevron_right,
+                      tooltip: 'Scroll right',
+                      onTap: () => _scrollBy(_colStep),
+                    ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         );
       },

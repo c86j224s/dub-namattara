@@ -533,6 +533,102 @@ void main() {
 
     expect(opacityFor('Hover Task 4'), 1.0);
   });
+
+  testWidgets('DAG Graph pans horizontally 1:1 by dragging on empty canvas space', (WidgetTester tester) async {
+    final now = DateTime(2026, 12, 11);
+    final goal = DAGNode(
+      id: 'g-pan',
+      projectId: 'p-1',
+      kind: 'goal',
+      title: 'Pan Goal',
+      description: '',
+      status: 'ready',
+      priority: 1,
+      ownerRoleId: 'r-1',
+      ownerRoleSlug: 'chief',
+      claimedBySessionId: '',
+      revision: 1,
+      updatedAt: now,
+    );
+    final tasks = [
+      for (var i = 1; i <= 6; i++)
+        DAGNode(
+          id: 'tp-$i',
+          projectId: 'p-1',
+          kind: 'task',
+          title: 'Pan Step $i',
+          description: '',
+          status: i == 1 ? 'done' : 'ready',
+          priority: 1,
+          ownerRoleId: 'r-2',
+          ownerRoleSlug: 'backend',
+          claimedBySessionId: '',
+          revision: 1,
+          updatedAt: now,
+        ),
+    ];
+    final edges = [
+      for (var i = 1; i <= 6; i++)
+        DAGEdge(id: 'epp-$i', fromNodeId: 'g-pan', toNodeId: 'tp-$i', relation: 'parent_of'),
+      for (var i = 2; i <= 6; i++)
+        DAGEdge(id: 'epd-$i', fromNodeId: 'tp-$i', toNodeId: 'tp-${i - 1}', relation: 'depends_on'),
+    ];
+
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          selectedProjectIdProvider.overrideWith(_FixedProjectNotifier.new),
+          rolesProvider.overrideWith((ref) async => <Role>[]),
+          dagProvider.overrideWith(
+            (ref) async => DAGData(nodes: [goal, ...tasks], edges: edges, links: const []),
+          ),
+          workLogsProvider((projectId: 'p-1', nodeId: 'tp-2')).overrideWith((ref) async => <WorkLog>[]),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: const Scaffold(body: DagView()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final scrollerFinder = find.byWidgetPredicate(
+      (w) => w is SingleChildScrollView && w.scrollDirection == Axis.horizontal,
+    );
+    final ctrl = tester.widget<SingleChildScrollView>(scrollerFinder).controller!;
+    expect(ctrl.offset, equals(0.0));
+    expect(ctrl.position.maxScrollExtent, greaterThan(400.0));
+
+    // Empty top margin inside SingleChildScrollView (outside all task cards)
+    final emptySpot = tester.getTopLeft(scrollerFinder) + const Offset(80, 12);
+    final panGesture = await tester.createGesture(
+      kind: PointerDeviceKind.mouse,
+      buttons: kPrimaryMouseButton,
+    );
+    addTearDown(panGesture.removePointer);
+    await panGesture.down(emptySpot);
+    await tester.pump();
+    await panGesture.moveBy(const Offset(-240, 0));
+    await tester.pump();
+
+    expect(ctrl.offset, closeTo(240.0, 1.0));
+
+    await panGesture.moveBy(const Offset(100, 0));
+    await tester.pump();
+
+    expect(ctrl.offset, closeTo(140.0, 1.0));
+
+    await panGesture.up();
+    await tester.pumpAndSettle();
+
+    // Tapping a card still opens the detail drawer cleanly
+    await tester.tap(find.text('Pan Step 2'));
+    await tester.pump();
+    expect(find.text('Edges'), findsOneWidget);
+  });
 }
 
 class _FixedProjectNotifier extends SelectedProjectNotifier {

@@ -802,3 +802,84 @@ func TestMCPRoleHealthAndRecoverByChief(t *testing.T) {
 		t.Fatalf("expected handoff_from task to be ready while Core is in_progress, got %+v", qaOut)
 	}
 }
+
+func TestMCPWorkerBlockerResponsesKeepInboxWait(t *testing.T) {
+	ctx := context.Background()
+	db, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	svc := service.New(db, events.NewHub())
+	mcpSrv := mcpserver.New(svc)
+	httpClient := &http.Client{Transport: handlerRoundTripper{handler: mcpSrv}}
+
+	connect := func(url, clientName string) *mcp.ClientSession {
+		client := mcp.NewClient(&mcp.Implementation{Name: clientName, Version: "1.0.0"}, nil)
+		cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+			Endpoint:             url,
+			HTTPClient:           httpClient,
+			DisableStandaloneSSE: true,
+		}, nil)
+		if err != nil {
+			t.Fatalf("connect %s: %v", clientName, err)
+		}
+		t.Cleanup(func() { _ = cs.Close() })
+		return cs
+	}
+
+	chief := connect("http://localhost:8787/mcp?project=alpha&role=chief", "claude-code")
+	be := connect("http://localhost:8787/mcp?project=alpha&role=backend", "codex")
+	_ = callToolJSON(t, be, "workspace_overview", map[string]any{})
+
+	taskOut := callToolJSON(t, chief, "dag_node_upsert", map[string]any{
+		"kind":       "task",
+		"title":      "Migrate DB",
+		"owner_role": "backend",
+	})
+	taskID := taskOut["node"].(map[string]any)["id"].(string)
+
+	// Inner-loop worker (@backend) gets explicit inbox_wait(timeout_seconds=120) next_action on blocked claim, blocker log, and mention_send.
+	claimOut := callToolJSON(t, be, "dag_task_claim", map[string]any{
+		"node_id": taskID,
+		"status":  "blocked",
+	})
+	if na, _ := claimOut["next_action"].(string); !strings.Contains(na, "inbox_wait(timeout_seconds=120)") {
+		t.Fatalf("expected dag_task_claim(blocked) next_action with inbox_wait, got %+v", claimOut)
+	}
+
+	wlOut := callToolJSON(t, be, "work_log_add", map[string]any{
+		"dag_node_id": taskID,
+		"kind":        "blocker",
+		"content":     "Missing production DSN in environment",
+	})
+	if na, _ := wlOut["next_action"].(string); !strings.Contains(na, "inbox_wait(timeout_seconds=120)") {
+		t.Fatalf("expected work_log_add(blocker) next_action with inbox_wait, got %+v", wlOut)
+	}
+
+	mentionOut := callToolJSON(t, be, "mention_send", map[string]any{
+		"target_role": "chief",
+		"message":     "Blocked by missing DSN",
+	})
+	if na, _ := mentionOut["next_action"].(string); !strings.Contains(na, "inbox_wait(timeout_seconds=120)") {
+		t.Fatalf("expected worker mention_send next_action with inbox_wait, got %+v", mentionOut)
+	}
+
+	// Outer-loop @chief must NOT receive inner-loop standby next_action on mention_send or blocker work_log.
+	chiefMention := callToolJSON(t, chief, "mention_send", map[string]any{
+		"target_role": "backend",
+		"message":     "Checking status",
+	})
+	if _, exists := chiefMention["next_action"]; exists {
+		t.Fatalf("did not expect inner-loop next_action for @chief mention_send, got %+v", chiefMention)
+	}
+	chiefWL := callToolJSON(t, chief, "work_log_add", map[string]any{
+		"dag_node_id": taskID,
+		"kind":        "blocker",
+		"content":     "Note from chief",
+	})
+	if _, exists := chiefWL["next_action"]; exists {
+		t.Fatalf("did not expect inner-loop next_action for @chief work_log_add, got %+v", chiefWL)
+	}
+}
