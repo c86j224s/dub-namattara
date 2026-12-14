@@ -125,6 +125,7 @@ void main() {
     expect(
       codexIds,
       containsAll([
+        'gpt-6.3-astra',
         'gpt-6.2-astra',
         'gpt-6-astra',
         'gpt-6.2-sol',

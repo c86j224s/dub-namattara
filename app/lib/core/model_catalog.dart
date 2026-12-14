@@ -26,6 +26,7 @@ const Map<String, List<ModelPreset>> kAgentModelCatalog = {
 
   // Codex CLI 0.174.0 (Astra / Sol / Terra / Luna tiers + local cache)
   'codex': [
+    ModelPreset('gpt-6.3-astra', 'GPT-6.3-Astra'),
     ModelPreset('gpt-6.2-astra', 'GPT-6.2-Astra'),
     ModelPreset('gpt-6-astra', 'GPT-6-Astra'),
     ModelPreset('gpt-6.2-sol', 'GPT-6.2-Sol'),
