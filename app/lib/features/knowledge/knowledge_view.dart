@@ -1,4 +1,6 @@
 import 'dart:math' as math;
+
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/models.dart';
@@ -433,6 +435,7 @@ class _KgClusterLayout {
   final Map<String, int> nodeClusterId;
   final Map<String, Set<String>> neighbors;
   final List<_KgClusterHalo> halos;
+  final Rect contentBounds;
   final double width;
   final double height;
 
@@ -443,6 +446,7 @@ class _KgClusterLayout {
     required this.nodeClusterId,
     required this.neighbors,
     required this.halos,
+    required this.contentBounds,
     required this.width,
     required this.height,
   });
@@ -467,6 +471,8 @@ class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> with Singl
   static const double _labelW = 128.0;
   static const double _canvasPad = 120.0;
   static const double _clusterGap = 86.0;
+  static const double _minScale = 0.25;
+  static const double _maxScale = 2.5;
   static const List<Color> _clusterPalette = [
     AppTheme.cyan,
     AppTheme.emerald,
@@ -483,8 +489,12 @@ class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> with Singl
   final Map<String, Offset> _pinnedAmbient = <String, Offset>{};
   String? _hoveredNodeId;
   String? _draggingNodeId;
+  bool _isPanningCanvas = false;
+  bool _userTransformed = false;
   bool? _showAllEdgeLabelsOverride;
   Size _viewportSize = Size.zero;
+  Size _lastLayoutViewport = Size.zero;
+  Size? _pendingLayoutViewport;
 
   bool get _showAllEdgeLabels => _showAllEdgeLabelsOverride ?? (widget.data.edges.length <= 8);
 
@@ -492,13 +502,37 @@ class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> with Singl
 
   static double _hitSizeForRadius(double radius) => math.max(36.0, radius * 2 + 12.0).clamp(36.0, 44.0).toDouble();
 
-  static Offset _ambientOffset(String nodeId, int clusterId, double phase01) {
+  static int _stableNodeHash(String id) {
+    var hash = 0x811c9dc5;
+    for (var i = 0; i < id.length; i++) {
+      hash ^= id.codeUnitAt(i);
+      hash = (hash * 0x01000193) & 0x7fffffff;
+    }
+    return hash;
+  }
+
+  static Offset _ambientOffset(String nodeId, double phase01) {
     final theta = phase01 * math.pi * 2.0;
-    final h = nodeId.hashCode;
-    final nodePhase = ((h & 0xFF) / 255.0) * math.pi * 2.0;
-    final clusterPhase = (clusterId >= 0 ? clusterId : 7) * 1.15;
-    final dx = math.sin(theta + clusterPhase) * 1.6 + math.cos(theta + nodePhase) * 1.2;
-    final dy = math.cos(theta + clusterPhase * 0.8) * 1.8 + math.sin(theta + nodePhase * 1.3) * 1.1;
+    final h = _stableNodeHash(nodeId);
+    final h2 = _stableNodeHash('$nodeId#y');
+
+    final p1 = ((h & 0xFFFF) / 65535.0) * math.pi * 2.0;
+    final p2 = (((h >> 16) & 0xFFFF) / 65535.0) * math.pi * 2.0;
+    final p3 = ((h2 & 0xFFFF) / 65535.0) * math.pi * 2.0;
+    final p4 = (((h2 >> 16) & 0xFFFF) / 65535.0) * math.pi * 2.0;
+
+    final fx1 = 2 + (h & 1);
+    final fx2 = fx1 + 1 + ((h >> 2) & 1);
+    final fy1 = 2 + (h2 & 1);
+    final fy2 = fy1 + 1 + ((h2 >> 2) & 1);
+
+    final ax1 = 4.2 + (((h >> 4) & 0xF) / 15.0) * 2.4;
+    final ax2 = 1.8 + (((h >> 8) & 0xF) / 15.0) * 1.4;
+    final ay1 = 4.2 + (((h2 >> 4) & 0xF) / 15.0) * 2.4;
+    final ay2 = 1.8 + (((h2 >> 8) & 0xF) / 15.0) * 1.4;
+
+    final dx = math.sin(theta * fx1 + p1) * ax1 + math.cos(theta * fx2 + p2) * ax2;
+    final dy = math.cos(theta * fy1 + p3) * ay1 + math.sin(theta * fy2 + p4) * ay2;
     return Offset(dx, dy);
   }
 
@@ -508,7 +542,7 @@ class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> with Singl
       final id = entry.key;
       final base = _manualCenters[id] ?? entry.value;
       final pinned = _pinnedAmbient[id];
-      final drift = pinned ?? _ambientOffset(id, _layout.nodeClusterId[id] ?? -1, phase01);
+      final drift = pinned ?? _ambientOffset(id, phase01);
       out[id] = base + drift;
     }
     return out;
@@ -519,7 +553,7 @@ class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> with Singl
     super.initState();
     _floatCtrl = AnimationController(
       vsync: this,
-      duration: const Duration(seconds: 28),
+      duration: const Duration(seconds: 36),
     )..repeat();
     _layout = _computeClusteredLayout(widget.data);
   }
@@ -537,7 +571,14 @@ class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> with Singl
       if (_draggingNodeId != null && !validIds.contains(_draggingNodeId)) {
         _draggingNodeId = null;
       }
-      _layout = _computeClusteredLayout(widget.data);
+      _layout = _computeClusteredLayout(widget.data, viewport: _viewportSize);
+      if (!_userTransformed && !_viewportSize.isEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && !_userTransformed) {
+            _fitToViewport();
+          }
+        });
+      }
     }
   }
 
@@ -548,38 +589,65 @@ class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> with Singl
     super.dispose();
   }
 
-  void _zoomBy(double factor) {
+  void _zoomAt(double factor, Offset focal, {bool userInitiated = true}) {
     if (_viewportSize.isEmpty) return;
     final currentScale = _transformCtrl.value.getMaxScaleOnAxis();
-    final targetScale = (currentScale * factor).clamp(0.25, 2.0);
+    final targetScale = (currentScale * factor).clamp(_minScale, _maxScale);
     final appliedFactor = targetScale / currentScale;
-    if ((appliedFactor - 1.0).abs() < 0.001) return;
+    if ((appliedFactor - 1.0).abs() < 0.0005) return;
 
-    final focal = Offset(_viewportSize.width * 0.5, _viewportSize.height * 0.5);
-    final mat = _transformCtrl.value.clone()
-      ..translateByDouble(focal.dx, focal.dy, 0.0, 1.0)
-      ..scaleByDouble(appliedFactor, appliedFactor, 1.0, 1.0)
-      ..translateByDouble(-focal.dx, -focal.dy, 0.0, 1.0);
-    _transformCtrl.value = mat;
+    final curTx = _transformCtrl.value.storage[12];
+    final curTy = _transformCtrl.value.storage[13];
+    final newTx = focal.dx - (focal.dx - curTx) * appliedFactor;
+    final newTy = focal.dy - (focal.dy - curTy) * appliedFactor;
+    _transformCtrl.value = Matrix4.identity()
+      ..translateByDouble(newTx, newTy, 0.0, 1.0)
+      ..scaleByDouble(targetScale, targetScale, 1.0, 1.0);
+    if (userInitiated) {
+      _userTransformed = true;
+    }
   }
 
-  void _fitToViewport() {
-    if (_viewportSize.isEmpty || _layout.width <= 0 || _layout.height <= 0) {
+  void _zoomBy(double factor) {
+    if (_viewportSize.isEmpty) return;
+    _zoomAt(factor, Offset(_viewportSize.width * 0.5, _viewportSize.height * 0.5));
+  }
+
+  void _panBy(Offset delta) {
+    if (delta == Offset.zero) return;
+    final scale = _transformCtrl.value.getMaxScaleOnAxis();
+    final nextTx = _transformCtrl.value.storage[12] + delta.dx;
+    final nextTy = _transformCtrl.value.storage[13] + delta.dy;
+    final mat = _transformCtrl.value.clone();
+    final minX = -_layout.width * scale + 80.0;
+    final maxX = _viewportSize.width - 80.0;
+    final minY = -_layout.height * scale + 80.0;
+    final maxY = _viewportSize.height - 80.0;
+    mat.storage[12] = minX <= maxX ? nextTx.clamp(minX, maxX).toDouble() : nextTx;
+    mat.storage[13] = minY <= maxY ? nextTy.clamp(minY, maxY).toDouble() : nextTy;
+    _transformCtrl.value = mat;
+    _userTransformed = true;
+  }
+
+  void _fitToViewport({double maxScale = 1.25}) {
+    if (_viewportSize.isEmpty || _layout.contentBounds.isEmpty) {
       _transformCtrl.value = Matrix4.identity();
       return;
     }
-    const margin = 24.0;
+    const margin = 40.0;
     final availW = math.max(120.0, _viewportSize.width - margin * 2);
     final availH = math.max(120.0, _viewportSize.height - margin * 2);
-    final scale = math.min(availW / _layout.width, availH / _layout.height).clamp(0.25, 1.0);
-    final tx = math.max(margin, (_viewportSize.width - _layout.width * scale) * 0.5);
-    final ty = math.max(margin, (_viewportSize.height - _layout.height * scale) * 0.5);
+    final bounds = _layout.contentBounds;
+    final scale = math.min(availW / bounds.width, availH / bounds.height).clamp(_minScale, maxScale);
+    final tx = _viewportSize.width * 0.5 - bounds.center.dx * scale;
+    final ty = _viewportSize.height * 0.5 - bounds.center.dy * scale;
     _transformCtrl.value = Matrix4.identity()
       ..translateByDouble(tx, ty, 0.0, 1.0)
       ..scaleByDouble(scale, scale, 1.0, 1.0);
+    _userTransformed = false;
   }
 
-  _KgClusterLayout _computeClusteredLayout(KnowledgeGraphData data) {
+  _KgClusterLayout _computeClusteredLayout(KnowledgeGraphData data, {Size viewport = Size.zero}) {
     final nodes = data.nodes;
     final nodeById = {for (final n in nodes) n.id: n};
     final neighbors = <String, Set<String>>{for (final n in nodes) n.id: <String>{}};
@@ -764,11 +832,12 @@ class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> with Singl
     }
 
     final baseCenters = <String, Offset>{};
-    final shelfLimit = math.max(1020.0, math.sqrt(math.max(1, nodes.length)) * 250.0);
+    final shelfLimit = viewport.width > 0
+        ? math.max(960.0, viewport.width - _canvasPad * 1.4)
+        : math.max(1020.0, math.sqrt(math.max(1, nodes.length)) * 250.0);
     double shelfX = _canvasPad;
     double shelfY = _canvasPad;
     double rowMaxH = 0.0;
-    double packedMaxRight = _canvasPad;
     double packedMaxBottom = _canvasPad;
 
     for (final c in compLayouts) {
@@ -781,7 +850,6 @@ class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> with Singl
       for (final entry in c.localPos.entries) {
         baseCenters[entry.key] = entry.value + originShift;
       }
-      packedMaxRight = math.max(packedMaxRight, shelfX + c.width);
       packedMaxBottom = math.max(packedMaxBottom, shelfY + c.height);
       shelfX += c.width + _clusterGap;
       rowMaxH = math.max(rowMaxH, c.height);
@@ -789,7 +857,10 @@ class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> with Singl
 
     if (isolatedIds.isNotEmpty) {
       final startY = compLayouts.isEmpty ? _canvasPad : (packedMaxBottom + _clusterGap * 0.75);
-      final isoCols = math.max(3, math.min(6, math.sqrt(isolatedIds.length).ceil()));
+      final maxColsForViewport = viewport.width > 0
+          ? math.max(3, math.min(9, ((viewport.width - _canvasPad) / 148.0).floor()))
+          : math.max(3, math.min(6, math.sqrt(isolatedIds.length).ceil()));
+      final isoCols = math.min(isolatedIds.length, maxColsForViewport).clamp(1, 9);
       const stepX = 148.0;
       const stepY = 86.0;
       for (var i = 0; i < isolatedIds.length; i++) {
@@ -801,13 +872,46 @@ class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> with Singl
         final row = i ~/ isoCols;
         final center = Offset(_canvasPad + _labelW * 0.5 + col * stepX, startY + 24.0 + row * stepY);
         baseCenters[id] = center;
-        packedMaxRight = math.max(packedMaxRight, center.dx + _labelW * 0.5);
-        packedMaxBottom = math.max(packedMaxBottom, center.dy + 54.0);
       }
     }
 
-    final width = math.max(960.0, packedMaxRight + _canvasPad);
-    final height = math.max(620.0, packedMaxBottom + _canvasPad);
+    double minX = double.infinity;
+    double maxX = double.negativeInfinity;
+    double minY = double.infinity;
+    double maxY = double.negativeInfinity;
+    for (final entry in baseCenters.entries) {
+      final id = entry.key;
+      final c = entry.value;
+      final r = radii[id] ?? 12.0;
+      final halfW = math.max(r + 12.0, _labelW * 0.5);
+      minX = math.min(minX, c.dx - halfW);
+      maxX = math.max(maxX, c.dx + halfW);
+      minY = math.min(minY, c.dy - r - 18.0);
+      maxY = math.max(maxY, c.dy + r + 42.0);
+    }
+
+    final rawBounds = baseCenters.isEmpty
+        ? const Rect.fromLTWH(_canvasPad, _canvasPad, 400.0, 280.0)
+        : Rect.fromLTRB(minX, minY, maxX, maxY);
+
+    final targetW = viewport.width > 0 ? viewport.width : 960.0;
+    final targetH = viewport.height > 0 ? viewport.height : 620.0;
+    final width = math.max(targetW, rawBounds.width + _canvasPad * 2);
+    final height = math.max(targetH, rawBounds.height + _canvasPad * 2);
+
+    // Center all laid-out clusters & isolated nodes inside the viewport/canvas.
+    final centerShift = Offset(
+      (width - rawBounds.width) * 0.5 - rawBounds.left,
+      (height - rawBounds.height) * 0.5 - rawBounds.top,
+    );
+    if (baseCenters.isNotEmpty) {
+      for (final id in baseCenters.keys.toList()) {
+        baseCenters[id] = baseCenters[id]! + centerShift;
+      }
+    }
+    final contentBounds = baseCenters.isEmpty
+        ? Rect.fromCenter(center: Offset(width * 0.5, height * 0.5), width: 320.0, height: 220.0)
+        : rawBounds.shift(centerShift);
 
     return _KgClusterLayout(
       baseCenters: baseCenters,
@@ -816,6 +920,7 @@ class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> with Singl
       nodeClusterId: nodeClusterId,
       neighbors: neighbors,
       halos: halos,
+      contentBounds: contentBounds,
       width: width,
       height: height,
     );
@@ -911,7 +1016,7 @@ class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> with Singl
                 onSelected: (v) => setState(() => _showAllEdgeLabelsOverride = v),
               ),
               const Text(
-                'Drag circles to adjust · Drag background to pan · Hover node for 1-hop links',
+                'Scroll to zoom · Drag background to pan · Drag circles to adjust · Hover node for 1-hop links',
                 style: TextStyle(fontSize: 11.5, color: Colors.white54),
               ),
             ],
@@ -920,239 +1025,331 @@ class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> with Singl
         Expanded(
           child: LayoutBuilder(
             builder: (context, constraints) {
-              _viewportSize = constraints.biggest;
-              return Stack(
-                children: [
-                  InteractiveViewer(
-                    transformationController: _transformCtrl,
-                    constrained: false,
-                    boundaryMargin: const EdgeInsets.all(240),
-                    minScale: 0.25,
-                    maxScale: 2.0,
-                    panEnabled: _draggingNodeId == null,
-                    child: SizedBox(
-                      width: _layout.width,
-                      height: _layout.height,
-                      child: DotGridBackground(
-                        dotColor: Colors.white.withValues(alpha: 0.04),
-                        child: AnimatedBuilder(
-                          animation: _floatCtrl,
-                          builder: (context, _) {
-                            final phase = _floatCtrl.value;
-                            final centers = _liveCentersForPhase(phase);
-                            final straightEdges = _computeStraightEdges(centers);
+              final vp = constraints.biggest;
+              _viewportSize = vp;
+              final shouldRelayout = _lastLayoutViewport == Size.zero ||
+                  (_manualCenters.isEmpty &&
+                      ((vp.width - _lastLayoutViewport.width).abs() > 48.0 ||
+                          (vp.height - _lastLayoutViewport.height).abs() > 48.0));
+              if (vp.width > 0 && vp.height > 0 && _pendingLayoutViewport != vp && shouldRelayout) {
+                _pendingLayoutViewport = vp;
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (!mounted || _viewportSize.isEmpty) return;
+                  _pendingLayoutViewport = null;
+                  setState(() {
+                    _lastLayoutViewport = _viewportSize;
+                    _layout = _computeClusteredLayout(widget.data, viewport: _viewportSize);
+                  });
+                  if (!_userTransformed) {
+                    _fitToViewport();
+                  }
+                });
+              }
 
-                            return Stack(
-                              children: [
-                                IgnorePointer(
-                                  child: RepaintBoundary(
-                                    child: CustomPaint(
-                                      size: Size(_layout.width, _layout.height),
-                                      painter: _KnowledgeClusterHaloPainter(
-                                        halos: _layout.halos,
-                                        centers: centers,
-                                        radii: _layout.radii,
-                                        focusedClusterId: focusId == null ? null : _layout.nodeClusterId[focusId],
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                IgnorePointer(
-                                  child: RepaintBoundary(
-                                    child: CustomPaint(
-                                      size: Size(_layout.width, _layout.height),
-                                      painter: _KnowledgeEdgePainter(
-                                        edges: straightEdges,
-                                        focusedNodeId: focusId,
-                                        isHoverFocus: isHoverFocus,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                IgnorePointer(
-                                  child: RepaintBoundary(
-                                    child: CustomPaint(
-                                      size: Size(_layout.width, _layout.height),
-                                      painter: _KnowledgeEdgeLabelPainter(
-                                        edges: straightEdges,
-                                        focusedNodeId: focusId,
-                                        showAllLabels: _showAllEdgeLabels,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                for (final n in widget.data.nodes)
-                                  Builder(builder: (context) {
-                                    final center = centers[n.id] ?? const Offset(120, 120);
-                                    final radius = _layout.radii[n.id] ?? 11.0;
-                                    final hitSize = _hitSizeForRadius(radius);
-                                    final color = _layout.nodeColors[n.id] ?? AppTheme.cyan;
-                                    final opacity = _nodeOpacity(n, focusedIds, isHoverFocus);
-                                    final highlighted = focusedIds == null || focusedIds.contains(n.id);
+              return ClipRect(
+                child: Listener(
+                  behavior: HitTestBehavior.opaque,
+                  onPointerSignal: (event) {
+                    if (event is PointerScrollEvent) {
+                      final dy = event.scrollDelta.dy;
+                      if (dy.abs() > 0.01) {
+                        final factor = math.exp(-dy * 0.0022).clamp(0.75, 1.35);
+                        _zoomAt(factor, event.localPosition);
+                      }
+                    } else if (event is PointerScaleEvent) {
+                      _zoomAt(event.scale, event.localPosition);
+                    }
+                  },
+                  child: MouseRegion(
+                    cursor: _isPanningCanvas ? SystemMouseCursors.grabbing : MouseCursor.defer,
+                    child: DotGridBackground(
+                      dotColor: Colors.white.withValues(alpha: 0.04),
+                      child: Stack(
+                        children: [
+                          Positioned.fill(
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.translucent,
+                              onPanStart: (_) {
+                                if (_draggingNodeId == null) {
+                                  setState(() => _isPanningCanvas = true);
+                                }
+                              },
+                              onPanUpdate: (details) {
+                                if (_draggingNodeId == null) {
+                                  _panBy(details.delta);
+                                }
+                              },
+                              onPanEnd: (_) {
+                                if (_isPanningCanvas) {
+                                  setState(() => _isPanningCanvas = false);
+                                }
+                              },
+                              onPanCancel: () {
+                                if (_isPanningCanvas) {
+                                  setState(() => _isPanningCanvas = false);
+                                }
+                              },
+                            ),
+                          ),
+                          Positioned.fill(
+                            child: OverflowBox(
+                              alignment: Alignment.topLeft,
+                              minWidth: 0,
+                              maxWidth: double.infinity,
+                              minHeight: 0,
+                              maxHeight: double.infinity,
+                              child: ValueListenableBuilder<Matrix4>(
+                                valueListenable: _transformCtrl,
+                                builder: (context, matrix, child) {
+                                  return Transform(
+                                    alignment: Alignment.topLeft,
+                                    transform: matrix,
+                                    child: child,
+                                  );
+                                },
+                                child: SizedBox(
+                                  width: _layout.width,
+                                  height: _layout.height,
+                                  child: AnimatedBuilder(
+                                    animation: _floatCtrl,
+                                    builder: (context, _) {
+                                      final phase = _floatCtrl.value;
+                                      final centers = _liveCentersForPhase(phase);
+                                      final straightEdges = _computeStraightEdges(centers);
 
-                                    return Positioned(
-                                      left: center.dx - _labelW * 0.5,
-                                      top: center.dy - hitSize * 0.5,
-                                      child: AnimatedOpacity(
-                                        duration: const Duration(milliseconds: 140),
-                                        curve: Curves.easeOut,
-                                        opacity: opacity,
-                                        child: SizedBox(
-                                          width: _labelW,
-                                          child: Column(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              MouseRegion(
-                                                cursor: _draggingNodeId == n.id ? SystemMouseCursors.grabbing : SystemMouseCursors.grab,
-                                                onEnter: (_) {
-                                                  if (_draggingNodeId == null && _hoveredNodeId != n.id) {
-                                                    setState(() {
-                                                      _hoveredNodeId = n.id;
-                                                      _pinnedAmbient[n.id] = _ambientOffset(n.id, _layout.nodeClusterId[n.id] ?? -1, _floatCtrl.value);
-                                                    });
-                                                  }
-                                                },
-                                                onExit: (_) {
-                                                  if (_draggingNodeId == null && _hoveredNodeId == n.id) {
-                                                    setState(() {
-                                                      _hoveredNodeId = null;
-                                                      _pinnedAmbient.remove(n.id);
-                                                    });
-                                                  }
-                                                },
-                                                child: GestureDetector(
-                                                  key: ValueKey('kg-node-${n.id}'),
-                                                  behavior: HitTestBehavior.opaque,
-                                                  onTap: () => widget.onSelect(n.id),
-                                                  onPanStart: (_) {
-                                                    setState(() {
-                                                      _draggingNodeId = n.id;
-                                                      _hoveredNodeId = n.id;
-                                                      _pinnedAmbient.putIfAbsent(
-                                                        n.id,
-                                                        () => _ambientOffset(n.id, _layout.nodeClusterId[n.id] ?? -1, _floatCtrl.value),
-                                                      );
-                                                    });
-                                                  },
-                                                  onPanUpdate: (details) {
-                                                    final scale = math.max(0.1, _transformCtrl.value.getMaxScaleOnAxis());
-                                                    final cur = _manualCenters[n.id] ?? _layout.baseCenters[n.id] ?? Offset.zero;
-                                                    final next = Offset(
-                                                      (cur.dx + details.delta.dx / scale)
-                                                          .clamp(_labelW * 0.5 + 12.0, math.max(_labelW * 0.5 + 12.0, _layout.width - _labelW * 0.5 - 12.0))
-                                                          .toDouble(),
-                                                      (cur.dy + details.delta.dy / scale)
-                                                          .clamp(hitSize * 0.5 + 12.0, math.max(hitSize * 0.5 + 12.0, _layout.height - 60.0))
-                                                          .toDouble(),
-                                                    );
-                                                    setState(() {
-                                                      _manualCenters[n.id] = next;
-                                                    });
-                                                  },
-                                                  onPanEnd: (_) {
-                                                    setState(() {
-                                                      _draggingNodeId = null;
-                                                      _pinnedAmbient.remove(n.id);
-                                                    });
-                                                  },
-                                                  onPanCancel: () {
-                                                    setState(() {
-                                                      _draggingNodeId = null;
-                                                      _pinnedAmbient.remove(n.id);
-                                                    });
-                                                  },
-                                                  child: _KnowledgeCircleNode(
-                                                    node: n,
-                                                    radius: radius,
-                                                    hitSize: hitSize,
-                                                    clusterColor: color,
-                                                    selected: n.id == widget.selectedId,
-                                                    hovered: _hoveredNodeId == n.id || _draggingNodeId == n.id,
-                                                  ),
+                                      return Stack(
+                                        children: [
+                                          IgnorePointer(
+                                            child: RepaintBoundary(
+                                              child: CustomPaint(
+                                                size: Size(_layout.width, _layout.height),
+                                                painter: _KnowledgeClusterHaloPainter(
+                                                  halos: _layout.halos,
+                                                  centers: centers,
+                                                  radii: _layout.radii,
+                                                  focusedClusterId: focusId == null ? null : _layout.nodeClusterId[focusId],
                                                 ),
                                               ),
-                                              const SizedBox(height: 2),
-                                              IgnorePointer(
-                                                child: Text(
-                                                  n.title,
-                                                  maxLines: 2,
-                                                  overflow: TextOverflow.ellipsis,
-                                                  textAlign: TextAlign.center,
-                                                  style: TextStyle(
-                                                    fontSize: 11.0,
-                                                    height: 1.2,
-                                                    fontWeight: (n.id == widget.selectedId || _hoveredNodeId == n.id)
-                                                        ? FontWeight.w700
-                                                        : FontWeight.w500,
-                                                    color: highlighted ? Colors.white.withValues(alpha: 0.92) : Colors.white54,
-                                                  ),
+                                            ),
+                                          ),
+                                          IgnorePointer(
+                                            child: RepaintBoundary(
+                                              child: CustomPaint(
+                                                size: Size(_layout.width, _layout.height),
+                                                painter: _KnowledgeEdgePainter(
+                                                  edges: straightEdges,
+                                                  focusedNodeId: focusId,
+                                                  isHoverFocus: isHoverFocus,
                                                 ),
                                               ),
-                                            ],
+                                            ),
+                                          ),
+                                          IgnorePointer(
+                                            child: RepaintBoundary(
+                                              child: CustomPaint(
+                                                size: Size(_layout.width, _layout.height),
+                                                painter: _KnowledgeEdgeLabelPainter(
+                                                  edges: straightEdges,
+                                                  focusedNodeId: focusId,
+                                                  showAllLabels: _showAllEdgeLabels,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                          for (final n in widget.data.nodes)
+                                            Builder(builder: (context) {
+                                              final center = centers[n.id] ?? const Offset(120, 120);
+                                              final radius = _layout.radii[n.id] ?? 11.0;
+                                              final hitSize = _hitSizeForRadius(radius);
+                                              final color = _layout.nodeColors[n.id] ?? AppTheme.cyan;
+                                              final opacity = _nodeOpacity(n, focusedIds, isHoverFocus);
+                                              final highlighted = focusedIds == null || focusedIds.contains(n.id);
+
+                                              return Positioned(
+                                                left: center.dx - _labelW * 0.5,
+                                                top: center.dy - hitSize * 0.5,
+                                                child: AnimatedOpacity(
+                                                  duration: const Duration(milliseconds: 140),
+                                                  curve: Curves.easeOut,
+                                                  opacity: opacity,
+                                                  child: SizedBox(
+                                                    width: _labelW,
+                                                    child: Column(
+                                                      mainAxisSize: MainAxisSize.min,
+                                                      children: [
+                                                        MouseRegion(
+                                                          cursor: _draggingNodeId == n.id ? SystemMouseCursors.grabbing : SystemMouseCursors.grab,
+                                                          onEnter: (_) {
+                                                            if (_draggingNodeId == null && _hoveredNodeId != n.id) {
+                                                              setState(() {
+                                                                _hoveredNodeId = n.id;
+                                                                _pinnedAmbient[n.id] = _ambientOffset(n.id, _floatCtrl.value);
+                                                              });
+                                                            }
+                                                          },
+                                                          onExit: (_) {
+                                                            if (_draggingNodeId == null && _hoveredNodeId == n.id) {
+                                                              setState(() {
+                                                                _hoveredNodeId = null;
+                                                                _pinnedAmbient.remove(n.id);
+                                                              });
+                                                            }
+                                                          },
+                                                          child: GestureDetector(
+                                                            key: ValueKey('kg-node-${n.id}'),
+                                                            behavior: HitTestBehavior.opaque,
+                                                            onTap: () => widget.onSelect(n.id),
+                                                            onPanStart: (_) {
+                                                              setState(() {
+                                                                _draggingNodeId = n.id;
+                                                                _hoveredNodeId = n.id;
+                                                                _pinnedAmbient.putIfAbsent(
+                                                                  n.id,
+                                                                  () => _ambientOffset(n.id, _floatCtrl.value),
+                                                                );
+                                                              });
+                                                            },
+                                                            onPanUpdate: (details) {
+                                                              final scale = math.max(0.1, _transformCtrl.value.getMaxScaleOnAxis());
+                                                              final cur = _manualCenters[n.id] ?? _layout.baseCenters[n.id] ?? Offset.zero;
+                                                              final next = Offset(
+                                                                (cur.dx + details.delta.dx / scale)
+                                                                    .clamp(_labelW * 0.5 + 12.0, math.max(_labelW * 0.5 + 12.0, _layout.width - _labelW * 0.5 - 12.0))
+                                                                    .toDouble(),
+                                                                (cur.dy + details.delta.dy / scale)
+                                                                    .clamp(hitSize * 0.5 + 12.0, math.max(hitSize * 0.5 + 12.0, _layout.height - 60.0))
+                                                                    .toDouble(),
+                                                              );
+                                                              setState(() {
+                                                                _manualCenters[n.id] = next;
+                                                              });
+                                                            },
+                                                            onPanEnd: (_) {
+                                                              setState(() {
+                                                                _draggingNodeId = null;
+                                                                _pinnedAmbient.remove(n.id);
+                                                              });
+                                                            },
+                                                            onPanCancel: () {
+                                                              setState(() {
+                                                                _draggingNodeId = null;
+                                                                _pinnedAmbient.remove(n.id);
+                                                              });
+                                                            },
+                                                            child: _KnowledgeCircleNode(
+                                                              node: n,
+                                                              radius: radius,
+                                                              hitSize: hitSize,
+                                                              clusterColor: color,
+                                                              selected: n.id == widget.selectedId,
+                                                              hovered: _hoveredNodeId == n.id || _draggingNodeId == n.id,
+                                                            ),
+                                                          ),
+                                                        ),
+                                                        const SizedBox(height: 2),
+                                                        IgnorePointer(
+                                                          child: Text(
+                                                            n.title,
+                                                            maxLines: 2,
+                                                            overflow: TextOverflow.ellipsis,
+                                                            textAlign: TextAlign.center,
+                                                            style: TextStyle(
+                                                              fontSize: 11.0,
+                                                              height: 1.2,
+                                                              fontWeight: (n.id == widget.selectedId || _hoveredNodeId == n.id)
+                                                                  ? FontWeight.w700
+                                                                  : FontWeight.w500,
+                                                              color: highlighted ? Colors.white.withValues(alpha: 0.92) : Colors.white54,
+                                                            ),
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                ),
+                                              );
+                                            }),
+                                        ],
+                                      );
+                                    },
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          Positioned(
+                            right: 14,
+                            bottom: 14,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: AppTheme.surfaceElevated.withValues(alpha: 0.94),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(color: AppTheme.borderBright),
+                                boxShadow: [
+                                  BoxShadow(color: Colors.black.withValues(alpha: 0.35), blurRadius: 12),
+                                ],
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  IconButton(
+                                    tooltip: 'Zoom out',
+                                    visualDensity: VisualDensity.compact,
+                                    iconSize: 18,
+                                    onPressed: () => _zoomBy(0.8),
+                                    icon: const Icon(Icons.remove),
+                                  ),
+                                  ValueListenableBuilder<Matrix4>(
+                                    valueListenable: _transformCtrl,
+                                    builder: (context, matrix, _) {
+                                      final pct = (matrix.getMaxScaleOnAxis() * 100).round();
+                                      return Padding(
+                                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                                        child: Text(
+                                          '$pct%',
+                                          style: const TextStyle(
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: Colors.white70,
                                           ),
                                         ),
-                                      ),
-                                    );
-                                  }),
-                              ],
-                            );
-                          },
-                        ),
-                      ),
-                    ),
-                  ),
-                  Positioned(
-                    right: 14,
-                    bottom: 14,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: AppTheme.surfaceElevated.withValues(alpha: 0.94),
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(color: AppTheme.borderBright),
-                        boxShadow: [
-                          BoxShadow(color: Colors.black.withValues(alpha: 0.35), blurRadius: 12),
-                        ],
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton(
-                            tooltip: 'Zoom out',
-                            visualDensity: VisualDensity.compact,
-                            iconSize: 18,
-                            onPressed: () => _zoomBy(0.8),
-                            icon: const Icon(Icons.remove),
-                          ),
-                          IconButton(
-                            tooltip: 'Zoom in',
-                            visualDensity: VisualDensity.compact,
-                            iconSize: 18,
-                            onPressed: () => _zoomBy(1.25),
-                            icon: const Icon(Icons.add),
-                          ),
-                          TextButton.icon(
-                            onPressed: _fitToViewport,
-                            icon: const Icon(Icons.fit_screen, size: 15),
-                            label: const Text('Fit', style: TextStyle(fontSize: 12)),
-                          ),
-                          if (_manualCenters.isNotEmpty) ...[
-                            const SizedBox(width: 2),
-                            TextButton.icon(
-                              onPressed: () {
-                                setState(() {
-                                  _manualCenters.clear();
-                                });
-                              },
-                              icon: const Icon(Icons.restart_alt, size: 15),
-                              label: const Text('Reset Layout', style: TextStyle(fontSize: 12)),
+                                      );
+                                    },
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Zoom in',
+                                    visualDensity: VisualDensity.compact,
+                                    iconSize: 18,
+                                    onPressed: () => _zoomBy(1.25),
+                                    icon: const Icon(Icons.add),
+                                  ),
+                                  TextButton.icon(
+                                    onPressed: () => _fitToViewport(),
+                                    icon: const Icon(Icons.fit_screen, size: 15),
+                                    label: const Text('Fit', style: TextStyle(fontSize: 12)),
+                                  ),
+                                  if (_manualCenters.isNotEmpty) ...[
+                                    const SizedBox(width: 2),
+                                    TextButton.icon(
+                                      onPressed: () {
+                                        setState(() {
+                                          _manualCenters.clear();
+                                        });
+                                      },
+                                      icon: const Icon(Icons.restart_alt, size: 15),
+                                      label: const Text('Reset Layout', style: TextStyle(fontSize: 12)),
+                                    ),
+                                  ],
+                                ],
+                              ),
                             ),
-                          ],
+                          ),
                         ],
                       ),
                     ),
                   ),
-                ],
+                ),
               );
             },
           ),

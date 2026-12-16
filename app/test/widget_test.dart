@@ -669,7 +669,7 @@ void main() {
       KnowledgeEdge(id: 'ke-5', fromId: 'k-3', toId: 'k-6', relation: 'contradicts', note: ''),
     ];
 
-    await tester.binding.setSurfaceSize(const Size(1440, 900));
+    await tester.binding.setSurfaceSize(const Size(1920, 1080));
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
     await tester.pumpWidget(
@@ -688,17 +688,24 @@ void main() {
       ),
     );
     await tester.pump();
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 220));
 
-    // All nodes render as compact clickable circles and zero pair of nodes overlap
+    // All nodes render as compact clickable circles, centered in the large viewport, without overlaps
+    final viewportCenter = tester.getCenter(find.byType(DotGridBackground));
     final rects = <Rect>[];
     for (final n in nodes) {
       expect(find.text(n.title), findsOneWidget);
       final rect = tester.getRect(find.byKey(ValueKey('kg-node-${n.id}')));
-      expect(rect.width, inInclusiveRange(32.0, 48.0));
-      expect(rect.height, inInclusiveRange(32.0, 48.0));
+      expect(rect.width, inInclusiveRange(32.0, 60.0));
+      expect(rect.height, inInclusiveRange(32.0, 60.0));
       rects.add(rect);
     }
+    final avgX = rects.map((r) => r.center.dx).reduce((a, b) => a + b) / rects.length;
+    final avgY = rects.map((r) => r.center.dy).reduce((a, b) => a + b) / rects.length;
+    expect((avgX - viewportCenter.dx).abs(), lessThan(260.0));
+    expect((avgY - viewportCenter.dy).abs(), lessThan(220.0));
+
     for (var i = 0; i < rects.length; i++) {
       for (var j = i + 1; j < rects.length; j++) {
         expect(
@@ -709,13 +716,45 @@ void main() {
       }
     }
 
-    // Gentle ambient floating shifts unpinned nodes slowly without introducing overlaps
+    // Mouse-wheel scroll zooms smoothly in and out around pointer position
+    final dBeforeZoom = (tester.getCenter(find.byKey(const ValueKey('kg-node-k-1'))) -
+            tester.getCenter(find.byKey(const ValueKey('kg-node-k-iso-1'))))
+        .distance;
+    final wheelPointer = TestPointer(99, PointerDeviceKind.mouse);
+    await tester.sendEventToBinding(wheelPointer.hover(viewportCenter));
+    await tester.sendEventToBinding(wheelPointer.scroll(const Offset(0, -180)));
+    await tester.pump();
+
+    final dAfterZoomIn = (tester.getCenter(find.byKey(const ValueKey('kg-node-k-1'))) -
+            tester.getCenter(find.byKey(const ValueKey('kg-node-k-iso-1'))))
+        .distance;
+    expect(dAfterZoomIn, greaterThan(dBeforeZoom * 1.15));
+
+    await tester.sendEventToBinding(wheelPointer.scroll(const Offset(0, 180)));
+    await tester.pump();
+    final dAfterZoomOut = (tester.getCenter(find.byKey(const ValueKey('kg-node-k-1'))) -
+            tester.getCenter(find.byKey(const ValueKey('kg-node-k-iso-1'))))
+        .distance;
+    expect(dAfterZoomOut, lessThan(dAfterZoomIn * 0.9));
+    await tester.sendEventToBinding(wheelPointer.removePointer());
+
+    await tester.tap(find.text('Fit'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 220));
+
+    // Gentle independent ambient floating shifts each node organically without overlaps
+    final k1BeforeFloat = tester.getCenter(find.byKey(const ValueKey('kg-node-k-1')));
     final k3BeforeFloat = tester.getCenter(find.byKey(const ValueKey('kg-node-k-3')));
-    await tester.pump(const Duration(seconds: 7));
+    await tester.pump(const Duration(seconds: 3));
+    final k1AfterFloat = tester.getCenter(find.byKey(const ValueKey('kg-node-k-1')));
     final k3AfterFloat = tester.getCenter(find.byKey(const ValueKey('kg-node-k-3')));
-    final floatShift = (k3AfterFloat - k3BeforeFloat).distance;
-    expect(floatShift, greaterThan(0.1));
-    expect(floatShift, lessThan(8.0));
+    final delta1 = k1AfterFloat - k1BeforeFloat;
+    final delta3 = k3AfterFloat - k3BeforeFloat;
+    expect(delta1.distance, greaterThan(1.0));
+    expect(delta1.distance, lessThan(28.0));
+    expect(delta3.distance, greaterThan(1.0));
+    expect(delta3.distance, lessThan(28.0));
+    expect((delta1 - delta3).distance, greaterThan(0.5));
     for (var i = 0; i < nodes.length; i++) {
       final r1 = tester.getRect(find.byKey(ValueKey('kg-node-${nodes[i].id}')));
       for (var j = i + 1; j < nodes.length; j++) {
@@ -767,7 +806,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 220));
 
     final afterReset = tester.getCenter(find.byKey(const ValueKey('kg-node-k-1')));
-    expect((afterReset - beforeDrag).distance, lessThan(8.0));
+    expect((afterReset - beforeDrag).distance, lessThan(12.0));
     expect(find.text('Reset Layout'), findsNothing);
   });
 }
