@@ -333,8 +333,6 @@ class _KnowledgeViewState extends ConsumerState<KnowledgeView> {
   }
 }
 
-enum _PortSide { left, right, top, bottom }
-
 class _KgRelationStyle {
   final String label;
   final Color color;
@@ -394,45 +392,59 @@ _KgRelationStyle _kgRelationStyle(String relation) {
   }
 }
 
-class _RoutedKgEdge {
+class _KgClusterHalo {
+  final int clusterId;
+  final Color color;
+  final Set<String> memberIds;
+
+  const _KgClusterHalo({
+    required this.clusterId,
+    required this.color,
+    required this.memberIds,
+  });
+}
+
+class _KgStraightEdge {
   final String fromId;
   final String toId;
   final String relation;
-  final Path path;
-  final Path? dashedPath;
   final Offset p1;
   final Offset p2;
   final Offset arrowDir;
   final Offset labelPos;
+  final bool dashed;
 
-  const _RoutedKgEdge({
+  const _KgStraightEdge({
     required this.fromId,
     required this.toId,
     required this.relation,
-    required this.path,
-    this.dashedPath,
     required this.p1,
     required this.p2,
     required this.arrowDir,
     required this.labelPos,
+    required this.dashed,
   });
 }
 
-class _KgLayout {
-  final Map<String, Offset> basePositions;
+class _KgClusterLayout {
+  final Map<String, Offset> baseCenters;
+  final Map<String, double> radii;
+  final Map<String, Color> nodeColors;
+  final Map<String, int> nodeClusterId;
   final Map<String, Set<String>> neighbors;
+  final List<_KgClusterHalo> halos;
   final double width;
   final double height;
-  final List<double> corridorsY;
-  final List<double> guttersX;
 
-  const _KgLayout({
-    required this.basePositions,
+  const _KgClusterLayout({
+    required this.baseCenters,
+    required this.radii,
+    required this.nodeColors,
+    required this.nodeClusterId,
     required this.neighbors,
+    required this.halos,
     required this.width,
     required this.height,
-    required this.corridorsY,
-    required this.guttersX,
   });
 }
 
@@ -451,37 +463,65 @@ class _KnowledgeGraphCanvas extends StatefulWidget {
   State<_KnowledgeGraphCanvas> createState() => _KnowledgeGraphCanvasState();
 }
 
-class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> {
-  static const double _cardW = 244.0;
-  static const double _cardH = 112.0;
-  static const double _colGap = 116.0;
-  static const double _rowGap = 72.0;
-  static const double _colStep = _cardW + _colGap;
-  static const double _rowStep = _cardH + _rowGap;
-  static const double _componentGap = 92.0;
-  static const double _padX = 80.0;
-  static const double _padY = 72.0;
+class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> with SingleTickerProviderStateMixin {
+  static const double _labelW = 128.0;
+  static const double _canvasPad = 120.0;
+  static const double _clusterGap = 86.0;
+  static const List<Color> _clusterPalette = [
+    AppTheme.cyan,
+    AppTheme.emerald,
+    Color(0xFFA855F7),
+    AppTheme.amber,
+    AppTheme.accent,
+    AppTheme.rose,
+  ];
 
   final TransformationController _transformCtrl = TransformationController();
-  late _KgLayout _layout;
-  late List<_RoutedKgEdge> _routedEdges;
-  final Map<String, Offset> _manualPositions = <String, Offset>{};
+  late final AnimationController _floatCtrl;
+  late _KgClusterLayout _layout;
+  final Map<String, Offset> _manualCenters = <String, Offset>{};
+  final Map<String, Offset> _pinnedAmbient = <String, Offset>{};
   String? _hoveredNodeId;
   String? _draggingNodeId;
   bool? _showAllEdgeLabelsOverride;
   Size _viewportSize = Size.zero;
 
-  bool get _showAllEdgeLabels => _showAllEdgeLabelsOverride ?? (widget.data.edges.length <= 12);
+  bool get _showAllEdgeLabels => _showAllEdgeLabelsOverride ?? (widget.data.edges.length <= 8);
 
-  Map<String, Offset> get _effectivePositions => {
-        for (final entry in _layout.basePositions.entries)
-          entry.key: _manualPositions[entry.key] ?? entry.value,
-      };
+  static double _nodeRadius(int degree) => (9.0 + math.min(7.0, math.sqrt(degree) * 2.4)).clamp(9.0, 16.0).toDouble();
+
+  static double _hitSizeForRadius(double radius) => math.max(36.0, radius * 2 + 12.0).clamp(36.0, 44.0).toDouble();
+
+  static Offset _ambientOffset(String nodeId, int clusterId, double phase01) {
+    final theta = phase01 * math.pi * 2.0;
+    final h = nodeId.hashCode;
+    final nodePhase = ((h & 0xFF) / 255.0) * math.pi * 2.0;
+    final clusterPhase = (clusterId >= 0 ? clusterId : 7) * 1.15;
+    final dx = math.sin(theta + clusterPhase) * 1.6 + math.cos(theta + nodePhase) * 1.2;
+    final dy = math.cos(theta + clusterPhase * 0.8) * 1.8 + math.sin(theta + nodePhase * 1.3) * 1.1;
+    return Offset(dx, dy);
+  }
+
+  Map<String, Offset> _liveCentersForPhase(double phase01) {
+    final out = <String, Offset>{};
+    for (final entry in _layout.baseCenters.entries) {
+      final id = entry.key;
+      final base = _manualCenters[id] ?? entry.value;
+      final pinned = _pinnedAmbient[id];
+      final drift = pinned ?? _ambientOffset(id, _layout.nodeClusterId[id] ?? -1, phase01);
+      out[id] = base + drift;
+    }
+    return out;
+  }
 
   @override
   void initState() {
     super.initState();
-    _rebuildLayoutAndEdges();
+    _floatCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 28),
+    )..repeat();
+    _layout = _computeClusteredLayout(widget.data);
   }
 
   @override
@@ -489,30 +529,23 @@ class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.data, widget.data)) {
       final validIds = {for (final n in widget.data.nodes) n.id};
-      _manualPositions.removeWhere((id, _) => !validIds.contains(id));
+      _manualCenters.removeWhere((id, _) => !validIds.contains(id));
+      _pinnedAmbient.removeWhere((id, _) => !validIds.contains(id));
       if (_hoveredNodeId != null && !validIds.contains(_hoveredNodeId)) {
         _hoveredNodeId = null;
       }
       if (_draggingNodeId != null && !validIds.contains(_draggingNodeId)) {
         _draggingNodeId = null;
       }
-      _rebuildLayoutAndEdges();
+      _layout = _computeClusteredLayout(widget.data);
     }
   }
 
   @override
   void dispose() {
+    _floatCtrl.dispose();
     _transformCtrl.dispose();
     super.dispose();
-  }
-
-  void _rebuildLayoutAndEdges() {
-    _layout = _computeLayout(widget.data);
-    _routedEdges = _computeRoutedEdges(_effectivePositions);
-  }
-
-  void _rerouteEdges() {
-    _routedEdges = _computeRoutedEdges(_effectivePositions);
   }
 
   void _zoomBy(double factor) {
@@ -546,23 +579,22 @@ class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> {
       ..scaleByDouble(scale, scale, 1.0, 1.0);
   }
 
-  _KgLayout _computeLayout(KnowledgeGraphData data) {
+  _KgClusterLayout _computeClusteredLayout(KnowledgeGraphData data) {
     final nodes = data.nodes;
     final nodeById = {for (final n in nodes) n.id: n};
     final neighbors = <String, Set<String>>{for (final n in nodes) n.id: <String>{}};
-    final outDeg = <String, int>{for (final n in nodes) n.id: 0};
-    final inDeg = <String, int>{for (final n in nodes) n.id: 0};
+    final validEdges = <KnowledgeEdge>[];
 
     for (final e in data.edges) {
       if (e.fromId == e.toId) continue;
       if (!nodeById.containsKey(e.fromId) || !nodeById.containsKey(e.toId)) continue;
       neighbors[e.fromId]!.add(e.toId);
       neighbors[e.toId]!.add(e.fromId);
-      outDeg[e.fromId] = (outDeg[e.fromId] ?? 0) + 1;
-      inDeg[e.toId] = (inDeg[e.toId] ?? 0) + 1;
+      validEdges.add(e);
     }
 
-    int totalDeg(String id) => (outDeg[id] ?? 0) + (inDeg[id] ?? 0);
+    int degOf(String id) => neighbors[id]?.length ?? 0;
+    final radii = <String, double>{for (final n in nodes) n.id: _nodeRadius(degOf(n.id))};
 
     final visited = <String>{};
     final connectedComponents = <List<String>>[];
@@ -595,576 +627,248 @@ class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> {
     connectedComponents.sort((a, b) {
       final lenCmp = b.length.compareTo(a.length);
       if (lenCmp != 0) return lenCmp;
-      final degA = a.fold<int>(0, (s, id) => s + totalDeg(id));
-      final degB = b.fold<int>(0, (s, id) => s + totalDeg(id));
+      final degA = a.fold<int>(0, (s, id) => s + degOf(id));
+      final degB = b.fold<int>(0, (s, id) => s + degOf(id));
       if (degA != degB) return degB.compareTo(degA);
       return a.first.compareTo(b.first);
     });
 
-    final basePositions = <String, Offset>{};
-    double cursorY = _padY;
-    int maxColsSeen = 1;
+    final nodeColors = <String, Color>{};
+    final nodeClusterId = <String, int>{};
+    final halos = <_KgClusterHalo>[];
+    final compLayouts = <({
+      int clusterId,
+      Map<String, Offset> localPos,
+      double width,
+      double height,
+      Offset minCorner,
+    })>[];
 
-    for (final comp in connectedComponents) {
-      final roots = comp.where((id) => (inDeg[id] ?? 0) == 0).toList();
-      if (roots.isEmpty) {
-        final sorted = [...comp]..sort((a, b) {
-            final degCmp = totalDeg(b).compareTo(totalDeg(a));
-            if (degCmp != 0) return degCmp;
-            final na = nodeById[a]!;
-            final nb = nodeById[b]!;
-            if (na.scope != nb.scope) return na.scope == 'project' ? -1 : 1;
-            return na.title.compareTo(nb.title);
-          });
-        roots.add(sorted.first);
-      } else {
-        roots.sort((a, b) {
-          final degCmp = totalDeg(b).compareTo(totalDeg(a));
-          if (degCmp != 0) return degCmp;
-          return nodeById[a]!.title.compareTo(nodeById[b]!.title);
+    for (var compIdx = 0; compIdx < connectedComponents.length; compIdx++) {
+      final comp = [...connectedComponents[compIdx]]
+        ..sort((a, b) {
+          final dc = degOf(b).compareTo(degOf(a));
+          return dc != 0 ? dc : a.compareTo(b);
         });
-      }
-
-      // BFS layering
-      final layerOf = <String, int>{};
-      final bfsQueue = <String>[];
-      for (final r in roots) {
-        layerOf[r] = 0;
-        bfsQueue.add(r);
-      }
-      while (bfsQueue.isNotEmpty) {
-        final curr = bfsQueue.removeAt(0);
-        final col = layerOf[curr]!;
-        final nbrs = neighbors[curr]!.toList()
-          ..sort((a, b) => totalDeg(b).compareTo(totalDeg(a)));
-        for (final nxt in nbrs) {
-          if (!layerOf.containsKey(nxt)) {
-            layerOf[nxt] = col + 1;
-            bfsQueue.add(nxt);
-          }
-        }
-      }
-
-      final byCol = <int, List<String>>{};
-      int maxCol = 0;
+      final clusterColor = _clusterPalette[compIdx % _clusterPalette.length];
+      final memberSet = comp.toSet();
       for (final id in comp) {
-        final col = layerOf[id] ?? 0;
-        maxCol = math.max(maxCol, col);
-        byCol.putIfAbsent(col, () => []).add(id);
+        nodeColors[id] = clusterColor;
+        nodeClusterId[id] = compIdx;
       }
-      maxColsSeen = math.max(maxColsSeen, maxCol + 1);
+      halos.add(_KgClusterHalo(clusterId: compIdx, color: clusterColor, memberIds: memberSet));
 
-      for (final list in byCol.values) {
-        list.sort((a, b) {
-          final degCmp = totalDeg(b).compareTo(totalDeg(a));
-          if (degCmp != 0) return degCmp;
-          return nodeById[a]!.title.compareTo(nodeById[b]!.title);
-        });
+      // Deterministic golden-angle initialization (highest-degree hub at origin)
+      final pos = <String, Offset>{};
+      for (var i = 0; i < comp.length; i++) {
+        if (i == 0) {
+          pos[comp[i]] = Offset.zero;
+        } else {
+          final angle = i * 2.399963229728653;
+          final dist = 92.0 + 30.0 * math.sqrt(i);
+          pos[comp[i]] = Offset(math.cos(angle) * dist, math.sin(angle) * dist);
+        }
       }
 
-      // 2 passes of forward/backward barycenter ordering to reduce edge crossings
-      final rowOf = <String, int>{};
-      void syncRows() {
-        for (var c = 0; c <= maxCol; c++) {
-          final colList = byCol[c] ?? const [];
-          for (var r = 0; r < colList.length; r++) {
-            rowOf[colList[r]] = r;
+      final compEdges = validEdges.where((e) => memberSet.contains(e.fromId) && memberSet.contains(e.toId)).toList();
+
+      const totalIters = 140;
+      for (var iter = 0; iter < totalIters; iter++) {
+        final t = iter / (totalIters - 1);
+        final maxStep = 26.0 * (1.0 - t) + 1.5 * t;
+        final disp = <String, Offset>{for (final id in comp) id: Offset.zero};
+
+        for (var i = 0; i < comp.length; i++) {
+          final u = comp[i];
+          for (var j = i + 1; j < comp.length; j++) {
+            final v = comp[j];
+            var delta = pos[u]! - pos[v]!;
+            var dist = delta.distance;
+            if (dist < 0.01) {
+              delta = Offset(1.0 + (i % 3) * 0.3, 0.7 - (j % 3) * 0.3);
+              dist = delta.distance;
+            }
+            final dir = delta / dist;
+            final rep = 14500.0 / math.max(900.0, dist * dist);
+            final collisionBoost = dist < 118.0 ? (118.0 - dist) * 0.45 : 0.0;
+            final push = dir * (rep + collisionBoost);
+            disp[u] = disp[u]! + push;
+            disp[v] = disp[v]! - push;
+          }
+        }
+
+        for (final e in compEdges) {
+          final delta = pos[e.toId]! - pos[e.fromId]!;
+          final dist = math.max(0.01, delta.distance);
+          final dir = delta / dist;
+          final idealLen = 128.0 + math.min(34.0, (degOf(e.fromId) + degOf(e.toId)) * 3.0);
+          final spring = dir * ((dist - idealLen) * 0.14);
+          disp[e.fromId] = disp[e.fromId]! + spring;
+          disp[e.toId] = disp[e.toId]! - spring;
+        }
+
+        for (final id in comp) {
+          disp[id] = disp[id]! - pos[id]! * 0.025;
+        }
+
+        for (final id in comp) {
+          final d = disp[id]!;
+          final mag = d.distance;
+          if (mag > 0.001) {
+            pos[id] = pos[id]! + d * (math.min(mag, maxStep) / mag);
           }
         }
       }
 
-      syncRows();
-      for (var pass = 0; pass < 2; pass++) {
-        for (var c = 1; c <= maxCol; c++) {
-          final list = byCol[c];
-          if (list == null || list.length < 2) continue;
-          list.sort((a, b) {
-            final avgA = _barycenter(a, c - 1, neighbors, layerOf, rowOf);
-            final avgB = _barycenter(b, c - 1, neighbors, layerOf, rowOf);
-            final cmp = avgA.compareTo(avgB);
-            if (cmp != 0) return cmp;
-            return (rowOf[a] ?? 0).compareTo(rowOf[b] ?? 0);
-          });
-          syncRows();
-        }
-        for (var c = maxCol - 1; c >= 0; c--) {
-          final list = byCol[c];
-          if (list == null || list.length < 2) continue;
-          list.sort((a, b) {
-            final avgA = _barycenter(a, c + 1, neighbors, layerOf, rowOf);
-            final avgB = _barycenter(b, c + 1, neighbors, layerOf, rowOf);
-            final cmp = avgA.compareTo(avgB);
-            if (cmp != 0) return cmp;
-            return (rowOf[a] ?? 0).compareTo(rowOf[b] ?? 0);
-          });
-          syncRows();
+      // Collision resolution ensuring circles & labels underneath stay separated even with ambient drift
+      for (var pass = 0; pass < 14; pass++) {
+        for (var i = 0; i < comp.length; i++) {
+          final u = comp[i];
+          for (var j = i + 1; j < comp.length; j++) {
+            final v = comp[j];
+            var delta = pos[u]! - pos[v]!;
+            var dist = delta.distance;
+            if (dist < 0.01) {
+              delta = const Offset(1.0, 0.5);
+              dist = delta.distance;
+            }
+            final minReq = (delta.dy.abs() < 56.0) ? 132.0 : 98.0;
+            if (dist < minReq) {
+              final push = (delta / dist) * ((minReq - dist) * 0.52);
+              pos[u] = pos[u]! + push;
+              pos[v] = pos[v]! - push;
+            }
+          }
         }
       }
 
-      int maxRows = 1;
-      for (var c = 0; c <= maxCol; c++) {
-        final colList = byCol[c] ?? const [];
-        maxRows = math.max(maxRows, colList.length);
-        for (var r = 0; r < colList.length; r++) {
-          basePositions[colList[r]] = Offset(_padX + c * _colStep, cursorY + r * _rowStep);
-        }
+      double minX = double.infinity;
+      double minY = double.infinity;
+      double maxX = -double.infinity;
+      double maxY = -double.infinity;
+      for (final id in comp) {
+        final p = pos[id]!;
+        minX = math.min(minX, p.dx - _labelW * 0.5);
+        maxX = math.max(maxX, p.dx + _labelW * 0.5);
+        minY = math.min(minY, p.dy - 26.0);
+        maxY = math.max(maxY, p.dy + 54.0);
       }
-      cursorY += maxRows * _cardH + math.max(0, maxRows - 1) * _rowGap + _componentGap;
+
+      compLayouts.add((
+        clusterId: compIdx,
+        localPos: pos,
+        width: math.max(160.0, maxX - minX),
+        height: math.max(120.0, maxY - minY),
+        minCorner: Offset(minX, minY),
+      ));
+    }
+
+    final baseCenters = <String, Offset>{};
+    final shelfLimit = math.max(1020.0, math.sqrt(math.max(1, nodes.length)) * 250.0);
+    double shelfX = _canvasPad;
+    double shelfY = _canvasPad;
+    double rowMaxH = 0.0;
+    double packedMaxRight = _canvasPad;
+    double packedMaxBottom = _canvasPad;
+
+    for (final c in compLayouts) {
+      if (shelfX > _canvasPad && shelfX + c.width > shelfLimit) {
+        shelfX = _canvasPad;
+        shelfY += rowMaxH + _clusterGap;
+        rowMaxH = 0.0;
+      }
+      final originShift = Offset(shelfX, shelfY) - c.minCorner;
+      for (final entry in c.localPos.entries) {
+        baseCenters[entry.key] = entry.value + originShift;
+      }
+      packedMaxRight = math.max(packedMaxRight, shelfX + c.width);
+      packedMaxBottom = math.max(packedMaxBottom, shelfY + c.height);
+      shelfX += c.width + _clusterGap;
+      rowMaxH = math.max(rowMaxH, c.height);
     }
 
     if (isolatedIds.isNotEmpty) {
-      final isoCols = math.max(3, math.min(5, math.sqrt(isolatedIds.length).ceil()));
-      maxColsSeen = math.max(maxColsSeen, isoCols);
-      const isoGapX = 40.0;
-      const isoGapY = 36.0;
+      final startY = compLayouts.isEmpty ? _canvasPad : (packedMaxBottom + _clusterGap * 0.75);
+      final isoCols = math.max(3, math.min(6, math.sqrt(isolatedIds.length).ceil()));
+      const stepX = 148.0;
+      const stepY = 86.0;
       for (var i = 0; i < isolatedIds.length; i++) {
-        final r = i ~/ isoCols;
-        final c = i % isoCols;
-        basePositions[isolatedIds[i]] = Offset(
-          _padX + c * (_cardW + isoGapX),
-          cursorY + r * (_cardH + isoGapY),
-        );
+        final id = isolatedIds[i];
+        final n = nodeById[id]!;
+        nodeColors[id] = n.scope == 'project' ? AppTheme.cyan : const Color(0xFFA855F7);
+        nodeClusterId[id] = -1;
+        final col = i % isoCols;
+        final row = i ~/ isoCols;
+        final center = Offset(_canvasPad + _labelW * 0.5 + col * stepX, startY + 24.0 + row * stepY);
+        baseCenters[id] = center;
+        packedMaxRight = math.max(packedMaxRight, center.dx + _labelW * 0.5);
+        packedMaxBottom = math.max(packedMaxBottom, center.dy + 54.0);
       }
     }
 
-    double maxRight = _padX + maxColsSeen * _cardW + math.max(0, maxColsSeen - 1) * _colGap;
-    double maxBottom = cursorY;
-    for (final pos in basePositions.values) {
-      maxRight = math.max(maxRight, pos.dx + _cardW);
-      maxBottom = math.max(maxBottom, pos.dy + _cardH);
-    }
-    final width = math.max(960.0, maxRight + _padX);
-    final height = math.max(620.0, maxBottom + _padY);
+    final width = math.max(960.0, packedMaxRight + _canvasPad);
+    final height = math.max(620.0, packedMaxBottom + _canvasPad);
 
-    final rowYs = <double>{for (final pos in basePositions.values) pos.dy}.toList()..sort();
-    final corridorsY = <double>[
-      _padY * 0.5,
-      for (var i = 0; i < rowYs.length - 1; i++) (rowYs[i] + _cardH + rowYs[i + 1]) * 0.5,
-      height - _padY * 0.5,
-    ];
-
-    final colXs = <double>{for (final pos in basePositions.values) pos.dx}.toList()..sort();
-    final guttersX = <double>[
-      _padX * 0.5,
-      for (var i = 0; i < colXs.length - 1; i++) (colXs[i] + _cardW + colXs[i + 1]) * 0.5,
-      width - _padX * 0.5,
-    ];
-
-    return _KgLayout(
-      basePositions: basePositions,
+    return _KgClusterLayout(
+      baseCenters: baseCenters,
+      radii: radii,
+      nodeColors: nodeColors,
+      nodeClusterId: nodeClusterId,
       neighbors: neighbors,
+      halos: halos,
       width: width,
       height: height,
-      corridorsY: corridorsY,
-      guttersX: guttersX,
     );
   }
 
-  static double _barycenter(
-    String id,
-    int targetCol,
-    Map<String, Set<String>> neighbors,
-    Map<String, int> layerOf,
-    Map<String, int> rowOf,
-  ) {
-    final matching = <int>[];
-    for (final nbr in (neighbors[id] ?? const <String>{})) {
-      if (layerOf[nbr] == targetCol) {
-        matching.add(rowOf[nbr] ?? 0);
-      }
-    }
-    if (matching.isEmpty) return (rowOf[id] ?? 0).toDouble();
-    final sum = matching.reduce((a, b) => a + b);
-    return sum / matching.length;
-  }
-
-  static double _slotOffset(int slot, double step, double maxAbs) {
-    if (slot == 0) return 0.0;
-    final mag = ((slot + 1) ~/ 2) * step;
-    final signed = slot.isOdd ? mag : -mag;
-    return signed.clamp(-maxAbs, maxAbs);
-  }
-
-  static Offset _portPoint(Offset topLeft, _PortSide side, int idx, int total) {
-    final frac = total <= 1 ? 0.5 : (0.22 + 0.56 * idx / (total - 1));
-    switch (side) {
-      case _PortSide.left:
-        return Offset(topLeft.dx, topLeft.dy + _cardH * frac);
-      case _PortSide.right:
-        return Offset(topLeft.dx + _cardW, topLeft.dy + _cardH * frac);
-      case _PortSide.top:
-        return Offset(topLeft.dx + _cardW * frac, topLeft.dy);
-      case _PortSide.bottom:
-        return Offset(topLeft.dx + _cardW * frac, topLeft.dy + _cardH);
-    }
-  }
-
-  static Path _buildRoundedPolylinePath(List<Offset> points, {double radius = 12.0}) {
-    final path = Path();
-    if (points.isEmpty) return path;
-    final clean = <Offset>[points.first];
-    for (var i = 1; i < points.length; i++) {
-      if ((points[i] - clean.last).distance > 0.5) {
-        clean.add(points[i]);
-      }
-    }
-    if (clean.length == 1) {
-      path.moveTo(clean.first.dx, clean.first.dy);
-      return path;
-    }
-    path.moveTo(clean.first.dx, clean.first.dy);
-    for (var i = 1; i < clean.length - 1; i++) {
-      final prev = clean[i - 1];
-      final curr = clean[i];
-      final next = clean[i + 1];
-      final v1 = prev - curr;
-      final v2 = next - curr;
-      final d1 = v1.distance;
-      final d2 = v2.distance;
-      if (d1 < 0.5 || d2 < 0.5) continue;
-      final u1 = v1 / d1;
-      final u2 = v2 / d2;
-      if ((u1.dx + u2.dx).abs() < 0.01 && (u1.dy + u2.dy).abs() < 0.01) continue;
-      final r = math.min(radius, math.min(d1, d2) * 0.45);
-      final pIn = curr + u1 * r;
-      final pOut = curr + u2 * r;
-      path.lineTo(pIn.dx, pIn.dy);
-      path.quadraticBezierTo(curr.dx, curr.dy, pOut.dx, pOut.dy);
-    }
-    path.lineTo(clean.last.dx, clean.last.dy);
-    return path;
-  }
-
-  static Path _buildDashedPath(Path path, double dashLen, double gapLen) {
-    final out = Path();
-    final step = dashLen + gapLen;
-    for (final metric in path.computeMetrics()) {
-      final total = metric.length;
-      for (double d = 0.0; d < total; d += step) {
-        final end = math.min(d + dashLen, total);
-        if (end > d + 0.5) {
-          out.addPath(metric.extractPath(d, end), Offset.zero);
-        }
-      }
-    }
-    return out;
-  }
-
-  static Offset? _pointAtFraction(Path path, double fraction) {
-    final metrics = path.computeMetrics().toList();
-    if (metrics.isEmpty) return null;
-    double total = 0.0;
-    for (final m in metrics) {
-      total += m.length;
-    }
-    if (total <= 0.0) return null;
-    double target = total * fraction.clamp(0.05, 0.95);
-    for (final m in metrics) {
-      if (target <= m.length) {
-        return m.getTangentForOffset(target)?.position;
-      }
-      target -= m.length;
-    }
-    return metrics.last.getTangentForOffset(metrics.last.length)?.position;
-  }
-
-  List<_RoutedKgEdge> _computeRoutedEdges(Map<String, Offset> positions) {
-    final cardRects = <String, Rect>{
-      for (final e in positions.entries)
-        e.key: Rect.fromLTWH(e.value.dx, e.value.dy, _cardW, _cardH).inflate(10.0),
-    };
-    final labelGuardRects = <Rect>[
-      for (final pos in positions.values) Rect.fromLTWH(pos.dx, pos.dy, _cardW, _cardH).inflate(18.0),
-    ];
-
-    bool segmentClearH(double x1, double x2, double y, String skipA, String skipB) {
-      final minX = math.min(x1, x2) + 1.0;
-      final maxX = math.max(x1, x2) - 1.0;
-      if (maxX <= minX) return true;
-      for (final entry in cardRects.entries) {
-        if (entry.key == skipA || entry.key == skipB) continue;
-        final r = entry.value;
-        if (r.left < maxX && r.right > minX && y >= r.top && y <= r.bottom) {
-          return false;
-        }
-      }
-      return true;
-    }
-
-    bool segmentClearV(double x, double y1, double y2, String skipA, String skipB) {
-      final minY = math.min(y1, y2) + 1.0;
-      final maxY = math.max(y1, y2) - 1.0;
-      if (maxY <= minY) return true;
-      for (final entry in cardRects.entries) {
-        if (entry.key == skipA || entry.key == skipB) continue;
-        final r = entry.value;
-        if (x >= r.left && x <= r.right && r.top < maxY && r.bottom > minY) {
-          return false;
-        }
-      }
-      return true;
-    }
-
-    final prepared = <({
-      KnowledgeEdge edge,
-      Offset fromPos,
-      Offset toPos,
-      _PortSide exitSide,
-      _PortSide entrySide,
-      bool isSameColBypass,
-    })>[];
-
+  List<_KgStraightEdge> _computeStraightEdges(Map<String, Offset> centers) {
+    final pairGroups = <String, List<KnowledgeEdge>>{};
     for (final e in widget.data.edges) {
       if (e.fromId == e.toId) continue;
-      final fromPos = positions[e.fromId];
-      final toPos = positions[e.toId];
-      if (fromPos == null || toPos == null) continue;
-
-      final _PortSide exitSide;
-      final _PortSide entrySide;
-      var sameColBypass = false;
-
-      if (toPos.dx >= fromPos.dx + _cardW * 0.55) {
-        exitSide = _PortSide.right;
-        entrySide = _PortSide.left;
-      } else if (fromPos.dx >= toPos.dx + _cardW * 0.55) {
-        exitSide = _PortSide.left;
-        entrySide = _PortSide.right;
-      } else {
-        final centerX = (fromPos.dx + toPos.dx + _cardW) * 0.5;
-        final clearBetween = segmentClearV(
-          centerX,
-          math.min(fromPos.dy + _cardH, toPos.dy + _cardH),
-          math.max(fromPos.dy, toPos.dy),
-          e.fromId,
-          e.toId,
-        );
-        if (clearBetween && (fromPos.dy - toPos.dy).abs() >= _cardH * 0.75) {
-          if (toPos.dy >= fromPos.dy) {
-            exitSide = _PortSide.bottom;
-            entrySide = _PortSide.top;
-          } else {
-            exitSide = _PortSide.top;
-            entrySide = _PortSide.bottom;
-          }
-        } else {
-          exitSide = _PortSide.right;
-          entrySide = _PortSide.right;
-          sameColBypass = true;
-        }
-      }
-
-      prepared.add((
-        edge: e,
-        fromPos: fromPos,
-        toPos: toPos,
-        exitSide: exitSide,
-        entrySide: entrySide,
-        isSameColBypass: sameColBypass,
-      ));
+      if (!centers.containsKey(e.fromId) || !centers.containsKey(e.toId)) continue;
+      final key = e.fromId.compareTo(e.toId) <= 0 ? '${e.fromId}::${e.toId}' : '${e.toId}::${e.fromId}';
+      pairGroups.putIfAbsent(key, () => []).add(e);
     }
 
-    final outGroups = <String, List<int>>{};
-    final inGroups = <String, List<int>>{};
-    for (var i = 0; i < prepared.length; i++) {
-      final p = prepared[i];
-      outGroups.putIfAbsent('${p.edge.fromId}:${p.exitSide.name}', () => []).add(i);
-      inGroups.putIfAbsent('${p.edge.toId}:${p.entrySide.name}', () => []).add(i);
-    }
+    final out = <_KgStraightEdge>[];
+    for (final group in pairGroups.values) {
+      for (var idx = 0; idx < group.length; idx++) {
+        final e = group[idx];
+        final c1 = centers[e.fromId]!;
+        final c2 = centers[e.toId]!;
+        final delta = c2 - c1;
+        final dist = delta.distance;
+        final r1 = _layout.radii[e.fromId] ?? 11.0;
+        final r2 = _layout.radii[e.toId] ?? 11.0;
+        if (dist < r1 + r2 + 6.0) continue;
 
-    int sortPerp(Offset a, Offset b, _PortSide side) =>
-        (side == _PortSide.left || side == _PortSide.right) ? a.dy.compareTo(b.dy) : a.dx.compareTo(b.dx);
+        final dir = delta / dist;
+        final perp = Offset(-dir.dy, dir.dx);
+        final laneShift = group.length == 1 ? 0.0 : (idx - (group.length - 1) * 0.5) * 9.0;
 
-    for (final entry in outGroups.entries) {
-      final side = prepared[entry.value.first].exitSide;
-      entry.value.sort((a, b) => sortPerp(prepared[a].toPos, prepared[b].toPos, side));
-    }
-    for (final entry in inGroups.entries) {
-      final side = prepared[entry.value.first].entrySide;
-      entry.value.sort((a, b) => sortPerp(prepared[a].fromPos, prepared[b].fromPos, side));
-    }
+        final p1 = c1 + dir * (r1 + 4.0) + perp * laneShift;
+        final p2 = c2 - dir * (r2 + 5.0) + perp * laneShift;
+        final labelOffset = laneShift == 0.0 ? -11.0 : laneShift * 1.4;
+        final labelPos = Offset.lerp(p1, p2, 0.5)! + perp * labelOffset;
+        final style = _kgRelationStyle(e.relation);
 
-    final outPortIndex = <int, (int, int)>{};
-    for (final list in outGroups.values) {
-      for (var k = 0; k < list.length; k++) {
-        outPortIndex[list[k]] = (k, list.length);
+        out.add(_KgStraightEdge(
+          fromId: e.fromId,
+          toId: e.toId,
+          relation: e.relation,
+          p1: p1,
+          p2: p2,
+          arrowDir: dir,
+          labelPos: labelPos,
+          dashed: style.dashed,
+        ));
       }
-    }
-    final inPortIndex = <int, (int, int)>{};
-    for (final list in inGroups.values) {
-      for (var k = 0; k < list.length; k++) {
-        inPortIndex[list[k]] = (k, list.length);
-      }
-    }
-
-    // Include dynamic horizontal gap midpoints for nodes (handles manual drag cleanly)
-    final rowTops = <double>{for (final pos in positions.values) pos.dy}.toList()..sort();
-    final candidateCorridorsY = <double>{
-      ..._layout.corridorsY,
-      for (var i = 0; i < rowTops.length - 1; i++)
-        if (rowTops[i + 1] > rowTops[i] + _cardH) (rowTops[i] + _cardH + rowTops[i + 1]) * 0.5,
-      math.max(18.0, (rowTops.isEmpty ? _padY : rowTops.first) - 28.0),
-      (rowTops.isEmpty ? _layout.height - 28.0 : rowTops.last + _cardH + 28.0),
-    }.toList()
-      ..sort();
-
-    final corridorSlots = <int, int>{};
-    final gutterSlots = <int, int>{};
-    final placedLabels = <Offset>[];
-    final out = <_RoutedKgEdge>[];
-
-    bool hitsLabelGuard(Offset pt) {
-      for (final r in labelGuardRects) {
-        if (r.contains(pt)) return true;
-      }
-      return false;
-    }
-
-    bool hitsPlacedLabel(Offset pt) {
-      for (final other in placedLabels) {
-        if ((other.dx - pt.dx).abs() < 76.0 && (other.dy - pt.dy).abs() < 22.0) {
-          return true;
-        }
-      }
-      return false;
-    }
-
-    for (var i = 0; i < prepared.length; i++) {
-      final item = prepared[i];
-      final e = item.edge;
-      final (outIdx, outTotal) = outPortIndex[i]!;
-      final (inIdx, inTotal) = inPortIndex[i]!;
-
-      final p1 = _portPoint(item.fromPos, item.exitSide, outIdx, outTotal);
-      final p2 = _portPoint(item.toPos, item.entrySide, inIdx, inTotal);
-
-      final waypoints = <Offset>[p1];
-      if (item.isSameColBypass) {
-        final colBucket = (p1.dx / 50.0).round();
-        final slot = gutterSlots[colBucket] ?? 0;
-        gutterSlots[colBucket] = slot + 1;
-        final gx = math.max(item.fromPos.dx + _cardW, item.toPos.dx + _cardW) + 26.0 + (slot % 5) * 12.0;
-        waypoints.addAll([Offset(gx, p1.dy), Offset(gx, p2.dy)]);
-      } else if ((item.exitSide == _PortSide.bottom && item.entrySide == _PortSide.top) ||
-          (item.exitSide == _PortSide.top && item.entrySide == _PortSide.bottom)) {
-        if ((p1.dx - p2.dx).abs() < 2.0) {
-          // Straight vertical drop
-        } else {
-          final midY = (p1.dy + p2.dy) * 0.5;
-          waypoints.addAll([Offset(p1.dx, midY), Offset(p2.dx, midY)]);
-        }
-      } else {
-        // Horizontal exit/entry (right->left or left->right)
-        final exitSign = item.exitSide == _PortSide.right ? 1.0 : -1.0;
-        final entrySign = item.entrySide == _PortSide.left ? -1.0 : 1.0;
-
-        if ((p1.dy - p2.dy).abs() < 2.0 && segmentClearH(p1.dx, p2.dx, p1.dy, e.fromId, e.toId)) {
-          // Straight horizontal segment clear of cards
-        } else {
-          final midX = (p1.dx + p2.dx) * 0.5;
-          final directClear = segmentClearH(p1.dx, midX, p1.dy, e.fromId, e.toId) &&
-              segmentClearV(midX, p1.dy, p2.dy, e.fromId, e.toId) &&
-              segmentClearH(midX, p2.dx, p2.dy, e.fromId, e.toId);
-          if (directClear) {
-            final bucket = (midX / 40.0).round();
-            final slot = gutterSlots[bucket] ?? 0;
-            gutterSlots[bucket] = slot + 1;
-            final xMid = midX + _slotOffset(slot, 8.0, 22.0);
-            waypoints.addAll([Offset(xMid, p1.dy), Offset(xMid, p2.dy)]);
-          } else {
-            final exitBucket = (p1.dx / 40.0).round();
-            final exitSlot = gutterSlots[exitBucket] ?? 0;
-            gutterSlots[exitBucket] = exitSlot + 1;
-            final exitX = p1.dx + exitSign * (24.0 + (exitSlot % 4) * 9.0);
-
-            final entryBucket = (p2.dx / 40.0).round() + 1000;
-            final entrySlot = gutterSlots[entryBucket] ?? 0;
-            gutterSlots[entryBucket] = entrySlot + 1;
-            final entryX = p2.dx + entrySign * (24.0 + (entrySlot % 4) * 9.0);
-
-            final targetMidY = (p1.dy + p2.dy) * 0.5;
-            int bestCIdx = 0;
-            double bestScore = double.infinity;
-            for (var cIdx = 0; cIdx < candidateCorridorsY.length; cIdx++) {
-              final cy = candidateCorridorsY[cIdx];
-              final clear = segmentClearH(exitX, entryX, cy, e.fromId, e.toId) &&
-                  segmentClearV(exitX, p1.dy, cy, e.fromId, e.toId) &&
-                  segmentClearV(entryX, cy, p2.dy, e.fromId, e.toId);
-              final penalty = clear ? 0.0 : 10000.0;
-              final score = penalty + (cy - targetMidY).abs();
-              if (score < bestScore) {
-                bestScore = score;
-                bestCIdx = cIdx;
-              }
-            }
-            final cSlot = corridorSlots[bestCIdx] ?? 0;
-            corridorSlots[bestCIdx] = cSlot + 1;
-            final corridorY = candidateCorridorsY[bestCIdx] + _slotOffset(cSlot, 7.0, 14.0);
-            waypoints.addAll([
-              Offset(exitX, p1.dy),
-              Offset(exitX, corridorY),
-              Offset(entryX, corridorY),
-              Offset(entryX, p2.dy),
-            ]);
-          }
-        }
-      }
-      waypoints.add(p2);
-
-      // Compute arrowhead direction vector from last non-zero segment
-      Offset arrowDir = const Offset(1, 0);
-      for (var w = waypoints.length - 1; w >= 1; w--) {
-        final dv = waypoints[w] - waypoints[w - 1];
-        if (dv.distance > 0.5) {
-          arrowDir = dv / dv.distance;
-          break;
-        }
-      }
-
-      final path = _buildRoundedPolylinePath(waypoints);
-      final style = _kgRelationStyle(e.relation);
-      final dashedPath = style.dashed ? _buildDashedPath(path, 7.0, 5.0) : null;
-
-      Offset baseLabel = Offset((p1.dx + p2.dx) * 0.5, (p1.dy + p2.dy) * 0.5);
-      if (waypoints.length == 6) {
-        baseLabel = Offset((waypoints[2].dx + waypoints[3].dx) * 0.5, waypoints[2].dy);
-      } else {
-        baseLabel = _pointAtFraction(path, 0.5) ?? baseLabel;
-      }
-
-      Offset labelPos = baseLabel;
-      final candidates = <Offset>[
-        baseLabel,
-        for (final f in const [0.38, 0.62, 0.28, 0.72]) ?_pointAtFraction(path, f),
-        baseLabel.translate(0, -20),
-        baseLabel.translate(0, 20),
-      ];
-      for (final cand in candidates) {
-        if (!hitsLabelGuard(cand) && !hitsPlacedLabel(cand)) {
-          labelPos = cand;
-          break;
-        }
-      }
-      placedLabels.add(labelPos);
-
-      out.add(_RoutedKgEdge(
-        fromId: e.fromId,
-        toId: e.toId,
-        relation: e.relation,
-        path: path,
-        dashedPath: dashedPath,
-        p1: p1,
-        p2: p2,
-        arrowDir: arrowDir,
-        labelPos: labelPos,
-      ));
     }
     return out;
   }
 
   @override
   Widget build(BuildContext context) {
-    final positions = _effectivePositions;
     final focusId = _hoveredNodeId ?? widget.selectedId;
     final focusedIds = focusId == null ? null : <String>{focusId, ...?_layout.neighbors[focusId]};
     final isHoverFocus = _hoveredNodeId != null;
@@ -1207,7 +911,7 @@ class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> {
                 onSelected: (v) => setState(() => _showAllEdgeLabelsOverride = v),
               ),
               const Text(
-                'Drag cards to adjust · Drag background to pan · Hover node to isolate 1-hop links',
+                'Drag circles to adjust · Drag background to pan · Hover node for 1-hop links',
                 style: TextStyle(fontSize: 11.5, color: Colors.white54),
               ),
             ],
@@ -1230,89 +934,169 @@ class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> {
                       width: _layout.width,
                       height: _layout.height,
                       child: DotGridBackground(
-                        dotColor: Colors.white.withValues(alpha: 0.045),
-                        child: Stack(
-                          children: [
-                            IgnorePointer(
-                              child: RepaintBoundary(
-                                child: CustomPaint(
-                                  size: Size(_layout.width, _layout.height),
-                                  painter: _KnowledgeEdgePainter(
-                                    edges: _routedEdges,
-                                    focusedNodeId: focusId,
-                                    isHoverFocus: isHoverFocus,
-                                  ),
-                                ),
-                              ),
-                            ),
-                            IgnorePointer(
-                              child: RepaintBoundary(
-                                child: CustomPaint(
-                                  size: Size(_layout.width, _layout.height),
-                                  painter: _KnowledgeEdgeLabelPainter(
-                                    edges: _routedEdges,
-                                    focusedNodeId: focusId,
-                                    showAllLabels: _showAllEdgeLabels,
-                                  ),
-                                ),
-                              ),
-                            ),
-                            for (final n in widget.data.nodes)
-                              Positioned(
-                                left: (positions[n.id] ?? Offset.zero).dx,
-                                top: (positions[n.id] ?? Offset.zero).dy,
-                                child: MouseRegion(
-                                  cursor: _draggingNodeId == n.id ? SystemMouseCursors.grabbing : SystemMouseCursors.grab,
-                                  onEnter: (_) {
-                                    if (_draggingNodeId == null && _hoveredNodeId != n.id) {
-                                      setState(() => _hoveredNodeId = n.id);
-                                    }
-                                  },
-                                  onExit: (_) {
-                                    if (_draggingNodeId == null && _hoveredNodeId == n.id) {
-                                      setState(() => _hoveredNodeId = null);
-                                    }
-                                  },
-                                  child: GestureDetector(
-                                    behavior: HitTestBehavior.opaque,
-                                    onTap: () => widget.onSelect(n.id),
-                                    onPanStart: (_) {
-                                      setState(() {
-                                        _draggingNodeId = n.id;
-                                        _hoveredNodeId = n.id;
-                                      });
-                                    },
-                                    onPanUpdate: (details) {
-                                      final scale = math.max(0.1, _transformCtrl.value.getMaxScaleOnAxis());
-                                      final cur = _manualPositions[n.id] ?? _layout.basePositions[n.id] ?? Offset.zero;
-                                      final next = Offset(
-                                        (cur.dx + details.delta.dx / scale).clamp(16.0, math.max(16.0, _layout.width - _cardW - 16.0)).toDouble(),
-                                        (cur.dy + details.delta.dy / scale).clamp(16.0, math.max(16.0, _layout.height - _cardH - 16.0)).toDouble(),
-                                      );
-                                      setState(() {
-                                        _manualPositions[n.id] = next;
-                                        _rerouteEdges();
-                                      });
-                                    },
-                                    onPanEnd: (_) => setState(() => _draggingNodeId = null),
-                                    onPanCancel: () => setState(() => _draggingNodeId = null),
-                                    child: AnimatedOpacity(
-                                      duration: const Duration(milliseconds: 140),
-                                      curve: Curves.easeOut,
-                                      opacity: _cardOpacity(n, focusedIds, isHoverFocus),
-                                      child: _KnowledgeNodeCard(
-                                        key: ValueKey('kg-node-${n.id}'),
-                                        node: n,
-                                        width: _cardW,
-                                        height: _cardH,
-                                        selected: n.id == widget.selectedId,
-                                        hovered: _hoveredNodeId == n.id || _draggingNodeId == n.id,
+                        dotColor: Colors.white.withValues(alpha: 0.04),
+                        child: AnimatedBuilder(
+                          animation: _floatCtrl,
+                          builder: (context, _) {
+                            final phase = _floatCtrl.value;
+                            final centers = _liveCentersForPhase(phase);
+                            final straightEdges = _computeStraightEdges(centers);
+
+                            return Stack(
+                              children: [
+                                IgnorePointer(
+                                  child: RepaintBoundary(
+                                    child: CustomPaint(
+                                      size: Size(_layout.width, _layout.height),
+                                      painter: _KnowledgeClusterHaloPainter(
+                                        halos: _layout.halos,
+                                        centers: centers,
+                                        radii: _layout.radii,
+                                        focusedClusterId: focusId == null ? null : _layout.nodeClusterId[focusId],
                                       ),
                                     ),
                                   ),
                                 ),
-                              ),
-                          ],
+                                IgnorePointer(
+                                  child: RepaintBoundary(
+                                    child: CustomPaint(
+                                      size: Size(_layout.width, _layout.height),
+                                      painter: _KnowledgeEdgePainter(
+                                        edges: straightEdges,
+                                        focusedNodeId: focusId,
+                                        isHoverFocus: isHoverFocus,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                IgnorePointer(
+                                  child: RepaintBoundary(
+                                    child: CustomPaint(
+                                      size: Size(_layout.width, _layout.height),
+                                      painter: _KnowledgeEdgeLabelPainter(
+                                        edges: straightEdges,
+                                        focusedNodeId: focusId,
+                                        showAllLabels: _showAllEdgeLabels,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                for (final n in widget.data.nodes)
+                                  Builder(builder: (context) {
+                                    final center = centers[n.id] ?? const Offset(120, 120);
+                                    final radius = _layout.radii[n.id] ?? 11.0;
+                                    final hitSize = _hitSizeForRadius(radius);
+                                    final color = _layout.nodeColors[n.id] ?? AppTheme.cyan;
+                                    final opacity = _nodeOpacity(n, focusedIds, isHoverFocus);
+                                    final highlighted = focusedIds == null || focusedIds.contains(n.id);
+
+                                    return Positioned(
+                                      left: center.dx - _labelW * 0.5,
+                                      top: center.dy - hitSize * 0.5,
+                                      child: AnimatedOpacity(
+                                        duration: const Duration(milliseconds: 140),
+                                        curve: Curves.easeOut,
+                                        opacity: opacity,
+                                        child: SizedBox(
+                                          width: _labelW,
+                                          child: Column(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              MouseRegion(
+                                                cursor: _draggingNodeId == n.id ? SystemMouseCursors.grabbing : SystemMouseCursors.grab,
+                                                onEnter: (_) {
+                                                  if (_draggingNodeId == null && _hoveredNodeId != n.id) {
+                                                    setState(() {
+                                                      _hoveredNodeId = n.id;
+                                                      _pinnedAmbient[n.id] = _ambientOffset(n.id, _layout.nodeClusterId[n.id] ?? -1, _floatCtrl.value);
+                                                    });
+                                                  }
+                                                },
+                                                onExit: (_) {
+                                                  if (_draggingNodeId == null && _hoveredNodeId == n.id) {
+                                                    setState(() {
+                                                      _hoveredNodeId = null;
+                                                      _pinnedAmbient.remove(n.id);
+                                                    });
+                                                  }
+                                                },
+                                                child: GestureDetector(
+                                                  key: ValueKey('kg-node-${n.id}'),
+                                                  behavior: HitTestBehavior.opaque,
+                                                  onTap: () => widget.onSelect(n.id),
+                                                  onPanStart: (_) {
+                                                    setState(() {
+                                                      _draggingNodeId = n.id;
+                                                      _hoveredNodeId = n.id;
+                                                      _pinnedAmbient.putIfAbsent(
+                                                        n.id,
+                                                        () => _ambientOffset(n.id, _layout.nodeClusterId[n.id] ?? -1, _floatCtrl.value),
+                                                      );
+                                                    });
+                                                  },
+                                                  onPanUpdate: (details) {
+                                                    final scale = math.max(0.1, _transformCtrl.value.getMaxScaleOnAxis());
+                                                    final cur = _manualCenters[n.id] ?? _layout.baseCenters[n.id] ?? Offset.zero;
+                                                    final next = Offset(
+                                                      (cur.dx + details.delta.dx / scale)
+                                                          .clamp(_labelW * 0.5 + 12.0, math.max(_labelW * 0.5 + 12.0, _layout.width - _labelW * 0.5 - 12.0))
+                                                          .toDouble(),
+                                                      (cur.dy + details.delta.dy / scale)
+                                                          .clamp(hitSize * 0.5 + 12.0, math.max(hitSize * 0.5 + 12.0, _layout.height - 60.0))
+                                                          .toDouble(),
+                                                    );
+                                                    setState(() {
+                                                      _manualCenters[n.id] = next;
+                                                    });
+                                                  },
+                                                  onPanEnd: (_) {
+                                                    setState(() {
+                                                      _draggingNodeId = null;
+                                                      _pinnedAmbient.remove(n.id);
+                                                    });
+                                                  },
+                                                  onPanCancel: () {
+                                                    setState(() {
+                                                      _draggingNodeId = null;
+                                                      _pinnedAmbient.remove(n.id);
+                                                    });
+                                                  },
+                                                  child: _KnowledgeCircleNode(
+                                                    node: n,
+                                                    radius: radius,
+                                                    hitSize: hitSize,
+                                                    clusterColor: color,
+                                                    selected: n.id == widget.selectedId,
+                                                    hovered: _hoveredNodeId == n.id || _draggingNodeId == n.id,
+                                                  ),
+                                                ),
+                                              ),
+                                              const SizedBox(height: 2),
+                                              IgnorePointer(
+                                                child: Text(
+                                                  n.title,
+                                                  maxLines: 2,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  textAlign: TextAlign.center,
+                                                  style: TextStyle(
+                                                    fontSize: 11.0,
+                                                    height: 1.2,
+                                                    fontWeight: (n.id == widget.selectedId || _hoveredNodeId == n.id)
+                                                        ? FontWeight.w700
+                                                        : FontWeight.w500,
+                                                    color: highlighted ? Colors.white.withValues(alpha: 0.92) : Colors.white54,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  }),
+                              ],
+                            );
+                          },
                         ),
                       ),
                     ),
@@ -1352,13 +1136,12 @@ class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> {
                             icon: const Icon(Icons.fit_screen, size: 15),
                             label: const Text('Fit', style: TextStyle(fontSize: 12)),
                           ),
-                          if (_manualPositions.isNotEmpty) ...[
+                          if (_manualCenters.isNotEmpty) ...[
                             const SizedBox(width: 2),
                             TextButton.icon(
                               onPressed: () {
                                 setState(() {
-                                  _manualPositions.clear();
-                                  _rerouteEdges();
+                                  _manualCenters.clear();
                                 });
                               },
                               icon: const Icon(Icons.restart_alt, size: 15),
@@ -1378,10 +1161,10 @@ class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> {
     );
   }
 
-  static double _cardOpacity(KnowledgeNode n, Set<String>? focusedIds, bool isHoverFocus) {
-    final base = n.status == 'superseded' ? 0.62 : 1.0;
+  static double _nodeOpacity(KnowledgeNode n, Set<String>? focusedIds, bool isHoverFocus) {
+    final base = n.status == 'superseded' ? 0.58 : 1.0;
     if (focusedIds != null && !focusedIds.contains(n.id)) {
-      return base * (isHoverFocus ? 0.22 : 0.36);
+      return base * (isHoverFocus ? 0.22 : 0.34);
     }
     return base;
   }
@@ -1416,128 +1199,182 @@ class _KgLegendChip extends StatelessWidget {
   }
 }
 
-class _KnowledgeNodeCard extends StatelessWidget {
+class _KnowledgeCircleNode extends StatelessWidget {
   final KnowledgeNode node;
-  final double width;
-  final double height;
+  final double radius;
+  final double hitSize;
+  final Color clusterColor;
   final bool selected;
   final bool hovered;
 
-  const _KnowledgeNodeCard({
-    super.key,
+  const _KnowledgeCircleNode({
     required this.node,
-    required this.width,
-    required this.height,
+    required this.radius,
+    required this.hitSize,
+    required this.clusterColor,
     required this.selected,
     required this.hovered,
   });
 
   @override
   Widget build(BuildContext context) {
-    final statusColor = AppTheme.knowledgeStatusColor(node.status);
-    final scopeColor = node.scope == 'project' ? AppTheme.cyan : const Color(0xFFA855F7);
+    final ringColor = selected ? AppTheme.gold : clusterColor;
+    final diameter = radius * 2;
+    final isSuperseded = node.status == 'superseded';
+    final isStale = node.status == 'stale';
 
-    return Container(
-      width: width,
-      height: height,
+    Widget circle = Container(
+      width: diameter,
+      height: diameter,
       decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0xFF161F33), AppTheme.surfaceElevated],
-        ),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: selected
-              ? AppTheme.gold
-              : (hovered ? statusColor.withValues(alpha: 0.96) : statusColor.withValues(alpha: 0.68)),
-          width: selected ? 2.2 : (hovered ? 1.8 : 1.2),
-        ),
+        shape: BoxShape.circle,
+        color: Color.lerp(AppTheme.surfaceElevated, ringColor, (selected || hovered) ? 0.24 : 0.14),
+        border: isSuperseded
+            ? null
+            : Border.all(
+                color: ringColor.withValues(alpha: (selected || hovered) ? 1.0 : 0.86),
+                width: (selected || hovered) ? 2.6 : 1.9,
+              ),
         boxShadow: [
-          if (selected || hovered)
-            BoxShadow(
-              color: (selected ? AppTheme.gold : statusColor).withValues(alpha: selected ? 0.24 : 0.22),
-              blurRadius: 16,
-            ),
+          BoxShadow(
+            color: ringColor.withValues(alpha: selected ? 0.42 : (hovered ? 0.34 : 0.14)),
+            blurRadius: (selected || hovered) ? 14 : 8,
+            spreadRadius: (selected || hovered) ? 1.5 : 0.0,
+          ),
         ],
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: isSuperseded
+          ? CustomPaint(
+              painter: _DashedCirclePainter(color: ringColor.withValues(alpha: 0.72), strokeWidth: 1.7),
+            )
+          : null,
+    );
+
+    if (isStale) {
+      circle = Stack(
+        clipBehavior: Clip.none,
         children: [
-          Container(
-            height: 3,
-            decoration: BoxDecoration(
-              color: scopeColor,
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(14)),
-            ),
-          ),
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(11, 9, 11, 9),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Flexible(
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          alignment: Alignment.centerLeft,
-                          child: StatusBadge(label: node.kind, color: scopeColor),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      StatusBadge(label: node.status, color: statusColor),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Expanded(
-                    child: Text(
-                      node.title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13, height: 1.22),
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                        decoration: BoxDecoration(
-                          color: AppTheme.bg,
-                          borderRadius: BorderRadius.circular(4),
-                          border: Border.all(color: AppTheme.border),
-                        ),
-                        child: Text(
-                          'v${node.revision}',
-                          style: AppTheme.monoStyle.copyWith(fontSize: 10, color: AppTheme.gold),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          '@${node.ownerRoleSlug.isEmpty ? "project" : node.ownerRoleSlug}',
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 11, color: Colors.white54),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
+          circle,
+          Positioned(
+            right: -1,
+            top: -1,
+            child: Container(
+              width: 7,
+              height: 7,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: AppTheme.amber,
+                border: Border.all(color: AppTheme.bg, width: 1.2),
               ),
             ),
           ),
         ],
-      ),
+      );
+    }
+
+    return SizedBox(
+      width: hitSize,
+      height: hitSize,
+      child: Center(child: circle),
     );
   }
 }
 
+class _DashedCirclePainter extends CustomPainter {
+  final Color color;
+  final double strokeWidth;
+
+  const _DashedCirclePainter({required this.color, required this.strokeWidth});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final radius = (math.min(size.width, size.height) - strokeWidth) * 0.5;
+    if (radius <= 0) return;
+    final rect = Rect.fromCircle(center: Offset(size.width * 0.5, size.height * 0.5), radius: radius);
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = strokeWidth
+      ..strokeCap = StrokeCap.round
+      ..style = PaintingStyle.stroke;
+    const segments = 10;
+    const step = (math.pi * 2) / segments;
+    for (var i = 0; i < segments; i++) {
+      canvas.drawArc(rect, i * step, step * 0.58, false, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _DashedCirclePainter oldDelegate) =>
+      oldDelegate.color != color || oldDelegate.strokeWidth != strokeWidth;
+}
+
+class _KnowledgeClusterHaloPainter extends CustomPainter {
+  final List<_KgClusterHalo> halos;
+  final Map<String, Offset> centers;
+  final Map<String, double> radii;
+  final int? focusedClusterId;
+
+  const _KnowledgeClusterHaloPainter({
+    required this.halos,
+    required this.centers,
+    required this.radii,
+    this.focusedClusterId,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    for (final halo in halos) {
+      if (halo.memberIds.isEmpty) continue;
+      Offset sum = Offset.zero;
+      var count = 0;
+      for (final id in halo.memberIds) {
+        final c = centers[id];
+        if (c != null) {
+          sum += c;
+          count++;
+        }
+      }
+      if (count == 0) continue;
+      final centroid = sum / count.toDouble();
+      double maxDist = 48.0;
+      for (final id in halo.memberIds) {
+        final c = centers[id];
+        if (c != null) {
+          maxDist = math.max(maxDist, (c - centroid).distance + (radii[id] ?? 12.0));
+        }
+      }
+      final haloRadius = maxDist + 48.0;
+      final isDimmed = focusedClusterId != null && focusedClusterId != halo.clusterId;
+      final peakAlpha = isDimmed ? 0.03 : 0.11;
+      final midAlpha = isDimmed ? 0.015 : 0.045;
+
+      final rect = Rect.fromCircle(center: centroid, radius: haloRadius);
+      canvas.drawCircle(
+        centroid,
+        haloRadius,
+        Paint()
+          ..shader = RadialGradient(
+            colors: [
+              halo.color.withValues(alpha: peakAlpha),
+              halo.color.withValues(alpha: midAlpha),
+              halo.color.withValues(alpha: 0.0),
+            ],
+            stops: const [0.0, 0.58, 1.0],
+          ).createShader(rect),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _KnowledgeClusterHaloPainter oldDelegate) =>
+      !identical(oldDelegate.halos, halos) ||
+      !identical(oldDelegate.centers, centers) ||
+      oldDelegate.focusedClusterId != focusedClusterId;
+}
+
 void _drawKgArrowHead(Canvas canvas, Offset tip, Offset dir, Color color) {
-  const len = 8.0;
-  const halfH = 4.2;
+  const len = 7.0;
+  const halfH = 3.5;
   final d = dir.distance > 0.01 ? dir / dir.distance : const Offset(1, 0);
   final perp = Offset(-d.dy, d.dx);
   final base = tip - d * len;
@@ -1555,7 +1392,7 @@ void _drawKgArrowHead(Canvas canvas, Offset tip, Offset dir, Color color) {
 }
 
 class _KnowledgeEdgePainter extends CustomPainter {
-  final List<_RoutedKgEdge> edges;
+  final List<_KgStraightEdge> edges;
   final String? focusedNodeId;
   final bool isHoverFocus;
 
@@ -1565,51 +1402,64 @@ class _KnowledgeEdgePainter extends CustomPainter {
     this.isHoverFocus = false,
   });
 
-  bool _isConnected(_RoutedKgEdge e) =>
+  bool _isConnected(_KgStraightEdge e) =>
       focusedNodeId == null || e.fromId == focusedNodeId || e.toId == focusedNodeId;
 
-  void _paintEdge(Canvas canvas, _RoutedKgEdge item, {required bool dimmed, required bool emphasized}) {
+  static void _drawStraightLine(Canvas canvas, Offset p1, Offset p2, bool dashed, Paint paint) {
+    if (!dashed) {
+      canvas.drawLine(p1, p2, paint);
+      return;
+    }
+    final delta = p2 - p1;
+    final total = delta.distance;
+    if (total <= 0.5) return;
+    final dir = delta / total;
+    const dashLen = 6.0;
+    const gapLen = 4.5;
+    for (double d = 0.0; d < total; d += dashLen + gapLen) {
+      final end = math.min(d + dashLen, total);
+      if (end > d + 0.5) {
+        canvas.drawLine(p1 + dir * d, p1 + dir * end, paint);
+      }
+    }
+  }
+
+  void _paintEdge(Canvas canvas, _KgStraightEdge item, {required bool dimmed, required bool emphasized}) {
     final style = _kgRelationStyle(item.relation);
-    final dimAlpha = isHoverFocus ? 0.12 : 0.2;
+    final dimAlpha = isHoverFocus ? 0.11 : 0.18;
     final alphaFactor = dimmed ? dimAlpha : 1.0;
-    final strokeW = emphasized ? 2.2 : (dimmed ? 1.2 : 1.5);
-    final lineAlpha = dimmed ? 1.0 : (emphasized ? 0.94 : 0.56);
+    final strokeW = emphasized ? 2.0 : (dimmed ? 1.1 : 1.35);
+    final lineAlpha = dimmed ? 1.0 : (emphasized ? 0.94 : 0.52);
 
     if (!dimmed && emphasized) {
-      canvas.drawPath(
-        item.path,
+      canvas.drawLine(
+        item.p1,
+        item.p2,
         Paint()
           ..color = style.color.withValues(alpha: 0.22)
-          ..strokeWidth = 5.0
+          ..strokeWidth = 4.8
           ..strokeCap = StrokeCap.round
-          ..strokeJoin = StrokeJoin.round
           ..style = PaintingStyle.stroke,
       );
     }
 
-    canvas.drawPath(
-      item.dashedPath ?? item.path,
+    _drawStraightLine(
+      canvas,
+      item.p1,
+      item.p2,
+      item.dashed,
       Paint()
         ..color = style.color.withValues(alpha: lineAlpha * alphaFactor)
         ..strokeWidth = strokeW
         ..strokeCap = StrokeCap.round
-        ..strokeJoin = StrokeJoin.round
         ..style = PaintingStyle.stroke,
-    );
-
-    canvas.drawCircle(
-      item.p1,
-      dimmed ? 1.8 : (emphasized ? 3.2 : 2.3),
-      Paint()
-        ..color = style.color.withValues(alpha: 0.85 * alphaFactor)
-        ..style = PaintingStyle.fill,
     );
 
     _drawKgArrowHead(
       canvas,
       item.p2,
       item.arrowDir,
-      style.pillColor.withValues(alpha: (emphasized ? 0.98 : 0.82) * alphaFactor),
+      style.pillColor.withValues(alpha: (emphasized ? 0.98 : 0.78) * alphaFactor),
     );
   }
 
@@ -1641,7 +1491,7 @@ class _KnowledgeEdgePainter extends CustomPainter {
 }
 
 class _KnowledgeEdgeLabelPainter extends CustomPainter {
-  final List<_RoutedKgEdge> edges;
+  final List<_KgStraightEdge> edges;
   final String? focusedNodeId;
   final bool showAllLabels;
 
@@ -1651,12 +1501,12 @@ class _KnowledgeEdgeLabelPainter extends CustomPainter {
     required this.showAllLabels,
   });
 
-  bool _isConnected(_RoutedKgEdge e) =>
+  bool _isConnected(_KgStraightEdge e) =>
       focusedNodeId == null || e.fromId == focusedNodeId || e.toId == focusedNodeId;
 
-  void _paintLabel(Canvas canvas, Size size, _RoutedKgEdge item, {required bool dimmed, required bool emphasized}) {
+  void _paintLabel(Canvas canvas, Size size, _KgStraightEdge item, {required bool dimmed, required bool emphasized}) {
     final style = _kgRelationStyle(item.relation);
-    final alphaFactor = dimmed ? 0.18 : 1.0;
+    final alphaFactor = dimmed ? 0.16 : 1.0;
 
     final tp = TextPainter(
       text: TextSpan(

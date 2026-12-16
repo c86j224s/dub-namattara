@@ -687,13 +687,17 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 220));
 
-    // All nodes render and zero pair of cards overlap
+    // All nodes render as compact clickable circles and zero pair of nodes overlap
     final rects = <Rect>[];
     for (final n in nodes) {
       expect(find.text(n.title), findsOneWidget);
-      rects.add(tester.getRect(find.byKey(ValueKey('kg-node-${n.id}'))));
+      final rect = tester.getRect(find.byKey(ValueKey('kg-node-${n.id}')));
+      expect(rect.width, inInclusiveRange(32.0, 48.0));
+      expect(rect.height, inInclusiveRange(32.0, 48.0));
+      rects.add(rect);
     }
     for (var i = 0; i < rects.length; i++) {
       for (var j = i + 1; j < rects.length; j++) {
@@ -702,6 +706,21 @@ void main() {
           isFalse,
           reason: 'Node ${nodes[i].id} ${rects[i]} overlapped ${nodes[j].id} ${rects[j]}',
         );
+      }
+    }
+
+    // Gentle ambient floating shifts unpinned nodes slowly without introducing overlaps
+    final k3BeforeFloat = tester.getCenter(find.byKey(const ValueKey('kg-node-k-3')));
+    await tester.pump(const Duration(seconds: 7));
+    final k3AfterFloat = tester.getCenter(find.byKey(const ValueKey('kg-node-k-3')));
+    final floatShift = (k3AfterFloat - k3BeforeFloat).distance;
+    expect(floatShift, greaterThan(0.1));
+    expect(floatShift, lessThan(8.0));
+    for (var i = 0; i < nodes.length; i++) {
+      final r1 = tester.getRect(find.byKey(ValueKey('kg-node-${nodes[i].id}')));
+      for (var j = i + 1; j < nodes.length; j++) {
+        final r2 = tester.getRect(find.byKey(ValueKey('kg-node-${nodes[j].id}')));
+        expect(r1.overlaps(r2), isFalse);
       }
     }
 
@@ -719,7 +738,8 @@ void main() {
     await hoverGesture.addPointer(location: Offset.zero);
     await tester.pump();
     await hoverGesture.moveTo(tester.getCenter(find.byKey(ValueKey('kg-node-k-2'))));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 220));
 
     expect(opacityFor('k-2'), 1.0);
     expect(opacityFor('k-1'), 1.0);
@@ -728,24 +748,26 @@ void main() {
     expect(opacityFor('k-iso-1'), closeTo(0.22, 0.001));
 
     await hoverGesture.moveTo(const Offset(4, 4));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 220));
     expect(opacityFor('k-iso-1'), 1.0);
 
     // Dragging k-1 repositions it and reveals Reset Layout, which restores the auto layout
-    final beforeDrag = tester.getTopLeft(find.byKey(const ValueKey('kg-node-k-1')));
+    final beforeDrag = tester.getCenter(find.byKey(const ValueKey('kg-node-k-1')));
     await tester.drag(find.byKey(const ValueKey('kg-node-k-1')), const Offset(60, 40));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 220));
 
-    final afterDrag = tester.getTopLeft(find.byKey(const ValueKey('kg-node-k-1')));
+    final afterDrag = tester.getCenter(find.byKey(const ValueKey('kg-node-k-1')));
     expect(afterDrag.dx - beforeDrag.dx, greaterThan(20.0));
     expect(find.text('Reset Layout'), findsOneWidget);
 
     await tester.tap(find.text('Reset Layout'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 220));
 
-    final afterReset = tester.getTopLeft(find.byKey(const ValueKey('kg-node-k-1')));
-    expect(afterReset.dx, closeTo(beforeDrag.dx, 0.5));
-    expect(afterReset.dy, closeTo(beforeDrag.dy, 0.5));
+    final afterReset = tester.getCenter(find.byKey(const ValueKey('kg-node-k-1')));
+    expect((afterReset - beforeDrag).distance, lessThan(8.0));
     expect(find.text('Reset Layout'), findsNothing);
   });
 }
