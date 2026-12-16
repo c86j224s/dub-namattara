@@ -9,6 +9,7 @@ import 'package:dub_namattara_app/core/models.dart';
 import 'package:dub_namattara_app/core/providers.dart';
 import 'package:dub_namattara_app/core/theme.dart';
 import 'package:dub_namattara_app/features/dag/dag_view.dart';
+import 'package:dub_namattara_app/features/knowledge/knowledge_view.dart';
 
 void main() {
   testWidgets('AppShell renders 5 navigation views with empty project state', (WidgetTester tester) async {
@@ -629,6 +630,123 @@ void main() {
     await tester.tap(find.text('Pan Step 2'));
     await tester.pump();
     expect(find.text('Edges'), findsOneWidget);
+  });
+
+  testWidgets('Knowledge Graph lays out connected and isolated nodes without overlap and supports hover focus and drag reset',
+      (WidgetTester tester) async {
+    final now = DateTime(2026, 12, 16);
+    KnowledgeNode makeNode(String id, String title, {String scope = 'project', String kind = 'spec'}) => KnowledgeNode(
+          id: id,
+          projectId: 'p-1',
+          scope: scope,
+          ownerRoleId: 'r-1',
+          ownerRoleSlug: 'architect',
+          kind: kind,
+          title: title,
+          content: 'Details for $title',
+          tags: const ['arch'],
+          status: 'active',
+          revision: 1,
+          supersedesId: '',
+          updatedAt: now,
+        );
+
+    final nodes = [
+      makeNode('k-1', 'Auth Contract'),
+      makeNode('k-2', 'Token Store', kind: 'decision'),
+      makeNode('k-3', 'Session Cache', kind: 'fact'),
+      makeNode('k-4', 'Redis Adapter', scope: 'role', kind: 'memory'),
+      makeNode('k-5', 'Legacy Cookie Note', kind: 'fact'),
+      makeNode('k-6', 'Rate Limit Guard', kind: 'convention'),
+      makeNode('k-iso-1', 'Standalone Build Note', scope: 'role', kind: 'memory'),
+      makeNode('k-iso-2', 'Standalone QA Checklist', kind: 'convention'),
+    ];
+    final edges = [
+      KnowledgeEdge(id: 'ke-1', fromId: 'k-1', toId: 'k-2', relation: 'depends_on', note: ''),
+      KnowledgeEdge(id: 'ke-2', fromId: 'k-2', toId: 'k-3', relation: 'relates_to', note: ''),
+      KnowledgeEdge(id: 'ke-3', fromId: 'k-2', toId: 'k-4', relation: 'implements', note: ''),
+      KnowledgeEdge(id: 'ke-4', fromId: 'k-5', toId: 'k-1', relation: 'supersedes', note: ''),
+      KnowledgeEdge(id: 'ke-5', fromId: 'k-3', toId: 'k-6', relation: 'contradicts', note: ''),
+    ];
+
+    await tester.binding.setSurfaceSize(const Size(1440, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          selectedProjectIdProvider.overrideWith(_FixedProjectNotifier.new),
+          rolesProvider.overrideWith((ref) async => <Role>[]),
+          knowledgeProvider.overrideWith(
+            (ref) async => KnowledgeGraphData(nodes: nodes, edges: edges, dagLinks: const []),
+          ),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: const Scaffold(body: KnowledgeView()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // All nodes render and zero pair of cards overlap
+    final rects = <Rect>[];
+    for (final n in nodes) {
+      expect(find.text(n.title), findsOneWidget);
+      rects.add(tester.getRect(find.byKey(ValueKey('kg-node-${n.id}'))));
+    }
+    for (var i = 0; i < rects.length; i++) {
+      for (var j = i + 1; j < rects.length; j++) {
+        expect(
+          rects[i].overlaps(rects[j]),
+          isFalse,
+          reason: 'Node ${nodes[i].id} ${rects[i]} overlapped ${nodes[j].id} ${rects[j]}',
+        );
+      }
+    }
+
+    double opacityFor(String id) {
+      final ancestor = find.ancestor(
+        of: find.byKey(ValueKey('kg-node-$id')),
+        matching: find.byType(AnimatedOpacity),
+      );
+      return tester.widget<AnimatedOpacity>(ancestor.first).opacity;
+    }
+
+    // Hovering k-2 keeps its 1-hop neighbors (k-1, k-3, k-4) bright and dims isolated k-iso-1
+    final hoverGesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    addTearDown(hoverGesture.removePointer);
+    await hoverGesture.addPointer(location: Offset.zero);
+    await tester.pump();
+    await hoverGesture.moveTo(tester.getCenter(find.byKey(ValueKey('kg-node-k-2'))));
+    await tester.pumpAndSettle();
+
+    expect(opacityFor('k-2'), 1.0);
+    expect(opacityFor('k-1'), 1.0);
+    expect(opacityFor('k-3'), 1.0);
+    expect(opacityFor('k-4'), 1.0);
+    expect(opacityFor('k-iso-1'), closeTo(0.22, 0.001));
+
+    await hoverGesture.moveTo(const Offset(4, 4));
+    await tester.pumpAndSettle();
+    expect(opacityFor('k-iso-1'), 1.0);
+
+    // Dragging k-1 repositions it and reveals Reset Layout, which restores the auto layout
+    final beforeDrag = tester.getTopLeft(find.byKey(const ValueKey('kg-node-k-1')));
+    await tester.drag(find.byKey(const ValueKey('kg-node-k-1')), const Offset(60, 40));
+    await tester.pumpAndSettle();
+
+    final afterDrag = tester.getTopLeft(find.byKey(const ValueKey('kg-node-k-1')));
+    expect(afterDrag.dx - beforeDrag.dx, greaterThan(20.0));
+    expect(find.text('Reset Layout'), findsOneWidget);
+
+    await tester.tap(find.text('Reset Layout'));
+    await tester.pumpAndSettle();
+
+    final afterReset = tester.getTopLeft(find.byKey(const ValueKey('kg-node-k-1')));
+    expect(afterReset.dx, closeTo(beforeDrag.dx, 0.5));
+    expect(afterReset.dy, closeTo(beforeDrag.dy, 0.5));
+    expect(find.text('Reset Layout'), findsNothing);
   });
 }
 
