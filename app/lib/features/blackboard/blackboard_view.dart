@@ -17,6 +17,7 @@ class _BlackboardViewState extends ConsumerState<BlackboardView> {
   final _contentCtrl = TextEditingController();
   bool _pinned = false;
   bool _leftCollapsed = false;
+  int _mobilePaneIndex = 0;
   bool _composerExpanded = true;
   final Set<String> _collapsedPosts = <String>{};
 
@@ -316,100 +317,87 @@ class _BlackboardViewState extends ConsumerState<BlackboardView> {
     final entries = _groupChatEntries(chatState.mentions, channel);
     final ackedCount = chatState.mentions.where((m) => m.targetRoleSlug == 'human' && m.status == 'acked').length;
     final onlineRoleSlugs = {for (final r in roles) if (r.sessions.isNotEmpty) r.slug};
+    final isCompact = AppLayout.isCompact(context);
+    final isMobile = AppLayout.isMobile(context);
 
-    return Row(
-      children: [
-        // Left: Shared Blackboard (collapsible)
-        if (_leftCollapsed)
-          Container(
-            width: 48,
-            color: AppTheme.surface,
-            child: Column(
-              children: [
-                const SizedBox(height: 12),
-                IconButton(
-                  tooltip: 'Expand Shared Blackboard',
-                  icon: const Icon(Icons.chevron_right),
-                  onPressed: () => setState(() => _leftCollapsed = false),
-                ),
-                const SizedBox(height: 16),
-                const RotatedBox(
-                  quarterTurns: 3,
-                  child: Text(
-                    'Shared Blackboard',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.white60),
+    Widget buildBlackboardPane({required bool showCollapseButton}) => Column(
+          children: [
+            Container(
+              padding: EdgeInsets.fromLTRB(isCompact ? 12 : 20, 12, isCompact ? 10 : 14, 12),
+              decoration: const BoxDecoration(
+                color: AppTheme.surface,
+                border: Border(bottom: BorderSide(color: AppTheme.border)),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 34,
+                    height: 34,
+                    decoration: BoxDecoration(
+                      color: AppTheme.gold.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: AppTheme.gold.withValues(alpha: 0.4)),
+                    ),
+                    child: const Icon(Icons.dashboard_customize_outlined, size: 17, color: AppTheme.gold),
                   ),
-                ),
-              ],
-            ),
-          )
-        else
-          Expanded(
-            flex: 3,
-            child: Column(
-              children: [
-                Container(
-                  padding: const EdgeInsets.fromLTRB(20, 14, 14, 14),
-                  decoration: const BoxDecoration(
-                    color: AppTheme.surface,
-                    border: Border(bottom: BorderSide(color: AppTheme.border)),
-                  ),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 36,
-                        height: 36,
-                        decoration: BoxDecoration(
-                          color: AppTheme.gold.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: AppTheme.gold.withValues(alpha: 0.4)),
-                        ),
-                        child: const Icon(Icons.dashboard_customize_outlined, size: 18, color: AppTheme.gold),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
                           children: [
-                            Row(
-                              children: [
-                                const Text('Shared Blackboard', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
-                                const SizedBox(width: 10),
-                                if ((postsAsync.asData?.value ?? const []).any((p) => p.pinned))
-                                  MetricPill(
-                                    label: 'pinned',
-                                    value: '${postsAsync.asData!.value.where((p) => p.pinned).length}',
-                                    color: AppTheme.gold,
-                                  ),
-                              ],
+                            Flexible(
+                              child: Text(
+                                'Shared Blackboard',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: isCompact ? 15.5 : 18, fontWeight: FontWeight.w700),
+                              ),
                             ),
-                            const Text('Pinned rules, cross-agent announcements & threads', style: TextStyle(fontSize: 12, color: Colors.white54)),
+                            if ((postsAsync.asData?.value ?? const []).any((p) => p.pinned)) ...[
+                              const SizedBox(width: 8),
+                              MetricPill(
+                                label: 'pinned',
+                                value: '${postsAsync.asData!.value.where((p) => p.pinned).length}',
+                                color: AppTheme.gold,
+                              ),
+                            ],
                           ],
                         ),
-                      ),
-                      IconButton(
-                        tooltip: _composerExpanded ? 'Collapse composer' : 'Expand composer',
-                        onPressed: () => setState(() => _composerExpanded = !_composerExpanded),
-                        icon: Icon(_composerExpanded ? Icons.edit_off_outlined : Icons.edit_note),
-                      ),
-                      IconButton(
-                        tooltip: 'Refresh',
-                        onPressed: () => invalidateProjectData(ref),
-                        icon: const Icon(Icons.refresh),
-                      ),
-                      IconButton(
-                        tooltip: 'Collapse Shared Blackboard',
-                        onPressed: () => setState(() => _leftCollapsed = true),
-                        icon: const Icon(Icons.chevron_left),
-                      ),
-                    ],
+                        const Text(
+                          'Pinned rules, cross-agent announcements & threads',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, color: Colors.white54),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
+                  IconButton(
+                    tooltip: _composerExpanded ? 'Collapse composer' : 'Expand composer',
+                    onPressed: () => setState(() => _composerExpanded = !_composerExpanded),
+                    icon: Icon(_composerExpanded ? Icons.edit_off_outlined : Icons.edit_note),
+                  ),
+                  IconButton(
+                    tooltip: 'Refresh',
+                    onPressed: () => invalidateProjectData(ref),
+                    icon: const Icon(Icons.refresh),
+                  ),
+                  if (showCollapseButton)
+                    IconButton(
+                      tooltip: 'Collapse Shared Blackboard',
+                      onPressed: () => setState(() => _leftCollapsed = true),
+                      icon: const Icon(Icons.chevron_left),
+                    ),
+                ],
+              ),
+            ),
                 if (_composerExpanded)
                   Padding(
-                    padding: const EdgeInsets.all(16),
+                    padding: EdgeInsets.all(isMobile ? 10 : 16),
                     child: Container(
-                      padding: const EdgeInsets.all(14),
+                      padding: EdgeInsets.all(isMobile ? 11 : 14),
                       decoration: BoxDecoration(
                         color: AppTheme.surfaceElevated,
                         borderRadius: BorderRadius.circular(14),
@@ -432,42 +420,78 @@ class _BlackboardViewState extends ConsumerState<BlackboardView> {
                             onSubmit: () => _submitBlackboardPost(projectId),
                           ),
                           const SizedBox(height: 10),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Wrap(
-                                  spacing: 6,
-                                  runSpacing: 4,
-                                  children: [
-                                    for (final r in roles)
-                                      ActionChip(
-                                        visualDensity: VisualDensity.compact,
-                                        avatar: RoleAvatar(slug: r.slug, isHuman: r.isHuman, size: 18),
-                                        label: Text('@${r.slug}', style: const TextStyle(fontSize: 11)),
-                                        onPressed: () {
-                                          _contentCtrl.text = '${_contentCtrl.text} @${r.slug} '.trimLeft();
-                                        },
-                                      ),
-                                  ],
-                                ),
-                              ),
-                              Row(
+                          if (isMobile) ...[
+                            if (roles.isNotEmpty) ...[
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
                                 children: [
-                                  Checkbox(
-                                    value: _pinned,
-                                    onChanged: (v) => setState(() => _pinned = v ?? false),
-                                  ),
-                                  const Text('Pin', style: TextStyle(fontSize: 12)),
-                                  const SizedBox(width: 8),
-                                  FilledButton.icon(
-                                    onPressed: () => _submitBlackboardPost(projectId),
-                                    icon: const Icon(Icons.send, size: 15),
-                                    label: const Text('Post'),
-                                  ),
+                                  for (final r in roles)
+                                    ActionChip(
+                                      visualDensity: VisualDensity.compact,
+                                      avatar: RoleAvatar(slug: r.slug, isHuman: r.isHuman, size: 18),
+                                      label: Text('@${r.slug}', style: const TextStyle(fontSize: 11)),
+                                      onPressed: () {
+                                        _contentCtrl.text = '${_contentCtrl.text} @${r.slug} '.trimLeft();
+                                      },
+                                    ),
                                 ],
                               ),
+                              const SizedBox(height: 8),
                             ],
-                          ),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.end,
+                              children: [
+                                Checkbox(
+                                  value: _pinned,
+                                  onChanged: (v) => setState(() => _pinned = v ?? false),
+                                ),
+                                const Text('Pin', style: TextStyle(fontSize: 12)),
+                                const SizedBox(width: 8),
+                                FilledButton.icon(
+                                  onPressed: () => _submitBlackboardPost(projectId),
+                                  icon: const Icon(Icons.send, size: 15),
+                                  label: const Text('Post'),
+                                ),
+                              ],
+                            ),
+                          ] else
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Wrap(
+                                    spacing: 6,
+                                    runSpacing: 4,
+                                    children: [
+                                      for (final r in roles)
+                                        ActionChip(
+                                          visualDensity: VisualDensity.compact,
+                                          avatar: RoleAvatar(slug: r.slug, isHuman: r.isHuman, size: 18),
+                                          label: Text('@${r.slug}', style: const TextStyle(fontSize: 11)),
+                                          onPressed: () {
+                                            _contentCtrl.text = '${_contentCtrl.text} @${r.slug} '.trimLeft();
+                                          },
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                Row(
+                                  children: [
+                                    Checkbox(
+                                      value: _pinned,
+                                      onChanged: (v) => setState(() => _pinned = v ?? false),
+                                    ),
+                                    const Text('Pin', style: TextStyle(fontSize: 12)),
+                                    const SizedBox(width: 8),
+                                    FilledButton.icon(
+                                      onPressed: () => _submitBlackboardPost(projectId),
+                                      icon: const Icon(Icons.send, size: 15),
+                                      label: const Text('Post'),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
                         ],
                       ),
                     ),
@@ -485,7 +509,7 @@ class _BlackboardViewState extends ConsumerState<BlackboardView> {
                         );
                       }
                       return ListView.separated(
-                        padding: EdgeInsets.fromLTRB(16, _composerExpanded ? 0 : 14, 16, 16),
+                        padding: EdgeInsets.fromLTRB(isMobile ? 10 : 16, _composerExpanded ? 0 : 14, isMobile ? 10 : 16, 16),
                         itemCount: posts.length,
                         separatorBuilder: (_, _) => const SizedBox(height: 10),
                         itemBuilder: (context, idx) {
@@ -494,85 +518,129 @@ class _BlackboardViewState extends ConsumerState<BlackboardView> {
                           final authorSlug = p.authorRoleSlug.isEmpty ? 'system' : p.authorRoleSlug;
                           final isThreadReply = p.parentPostId.isNotEmpty;
 
+                          final titleTap = InkWell(
+                            onTap: () {
+                              setState(() {
+                                if (collapsed) {
+                                  _collapsedPosts.remove(p.id);
+                                } else {
+                                  _collapsedPosts.add(p.id);
+                                }
+                              });
+                            },
+                            child: Text(
+                              p.title.isEmpty ? 'Update' : p.title,
+                              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5),
+                            ),
+                          );
+                          final pinBtn = IconButton(
+                            tooltip: p.pinned ? 'Unpin' : 'Pin',
+                            visualDensity: VisualDensity.compact,
+                            icon: Icon(
+                              p.pinned ? Icons.push_pin : Icons.push_pin_outlined,
+                              size: 16,
+                              color: p.pinned ? AppTheme.gold : Colors.white54,
+                            ),
+                            onPressed: () async {
+                              await ref.read(apiClientProvider).pinBlackboardPost(projectId, p.id, !p.pinned);
+                              invalidateProjectData(ref);
+                            },
+                          );
+                          final collapseBtn = IconButton(
+                            tooltip: collapsed ? 'Expand post' : 'Collapse post',
+                            visualDensity: VisualDensity.compact,
+                            icon: Icon(collapsed ? Icons.expand_more : Icons.expand_less, size: 18),
+                            onPressed: () {
+                              setState(() {
+                                if (collapsed) {
+                                  _collapsedPosts.remove(p.id);
+                                } else {
+                                  _collapsedPosts.add(p.id);
+                                }
+                              });
+                            },
+                          );
+
                           final card = HoverCard(
                             accentColor: p.pinned ? AppTheme.gold : AppTheme.roleColor(authorSlug),
                             highlighted: p.pinned,
-                            padding: const EdgeInsets.all(14),
+                            padding: EdgeInsets.all(isMobile ? 12 : 14),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Row(
-                                  children: [
-                                    if (p.pinned) ...[
-                                      const StatusBadge(
-                                        label: 'PINNED RULE',
-                                        color: AppTheme.gold,
-                                        icon: Icons.push_pin,
-                                      ),
-                                      const SizedBox(width: 8),
+                                if (isMobile) ...[
+                                  Row(
+                                    children: [
+                                      Expanded(child: titleTap),
+                                      pinBtn,
+                                      collapseBtn,
                                     ],
-                                    Expanded(
-                                      child: InkWell(
-                                        onTap: () {
-                                          setState(() {
-                                            if (collapsed) {
-                                              _collapsedPosts.remove(p.id);
-                                            } else {
-                                              _collapsedPosts.add(p.id);
-                                            }
-                                          });
-                                        },
-                                        child: Text(
-                                          p.title.isEmpty ? 'Update' : p.title,
-                                          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Wrap(
+                                    spacing: 6,
+                                    runSpacing: 4,
+                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                    children: [
+                                      if (p.pinned)
+                                        const StatusBadge(
+                                          label: 'PINNED RULE',
+                                          color: AppTheme.gold,
+                                          icon: Icons.push_pin,
+                                        ),
+                                      Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          RoleAvatar(slug: authorSlug, isHuman: authorSlug == 'human', size: 20),
+                                          const SizedBox(width: 5),
+                                          Text(
+                                            '@$authorSlug',
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w600,
+                                              color: AppTheme.roleColor(authorSlug),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      Text(
+                                        AppTheme.relativeTime(p.createdAt),
+                                        style: const TextStyle(fontSize: 11, color: Colors.white38),
+                                      ),
+                                    ],
+                                  ),
+                                ] else
+                                  Row(
+                                    children: [
+                                      if (p.pinned) ...[
+                                        const StatusBadge(
+                                          label: 'PINNED RULE',
+                                          color: AppTheme.gold,
+                                          icon: Icons.push_pin,
+                                        ),
+                                        const SizedBox(width: 8),
+                                      ],
+                                      Expanded(child: titleTap),
+                                      RoleAvatar(slug: authorSlug, isHuman: authorSlug == 'human', size: 22),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        '@$authorSlug',
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w600,
+                                          color: AppTheme.roleColor(authorSlug),
                                         ),
                                       ),
-                                    ),
-                                    RoleAvatar(slug: authorSlug, isHuman: authorSlug == 'human', size: 22),
-                                    const SizedBox(width: 6),
-                                    Text(
-                                      '@$authorSlug',
-                                      style: TextStyle(
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w600,
-                                        color: AppTheme.roleColor(authorSlug),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        AppTheme.relativeTime(p.createdAt),
+                                        style: const TextStyle(fontSize: 11, color: Colors.white38),
                                       ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Text(
-                                      AppTheme.relativeTime(p.createdAt),
-                                      style: const TextStyle(fontSize: 11, color: Colors.white38),
-                                    ),
-                                    const SizedBox(width: 4),
-                                    IconButton(
-                                      tooltip: p.pinned ? 'Unpin' : 'Pin',
-                                      visualDensity: VisualDensity.compact,
-                                      icon: Icon(
-                                        p.pinned ? Icons.push_pin : Icons.push_pin_outlined,
-                                        size: 16,
-                                        color: p.pinned ? AppTheme.gold : Colors.white54,
-                                      ),
-                                      onPressed: () async {
-                                        await ref.read(apiClientProvider).pinBlackboardPost(projectId, p.id, !p.pinned);
-                                        invalidateProjectData(ref);
-                                      },
-                                    ),
-                                    IconButton(
-                                      tooltip: collapsed ? 'Expand post' : 'Collapse post',
-                                      visualDensity: VisualDensity.compact,
-                                      icon: Icon(collapsed ? Icons.expand_more : Icons.expand_less, size: 18),
-                                      onPressed: () {
-                                        setState(() {
-                                          if (collapsed) {
-                                            _collapsedPosts.remove(p.id);
-                                          } else {
-                                            _collapsedPosts.add(p.id);
-                                          }
-                                        });
-                                      },
-                                    ),
-                                  ],
-                                ),
+                                      const SizedBox(width: 4),
+                                      pinBtn,
+                                      collapseBtn,
+                                    ],
+                                  ),
                                 if (!collapsed) ...[
                                   const SizedBox(height: 8),
                                   SelectableText(p.content, style: const TextStyle(fontSize: 13.5, height: 1.45, color: Colors.white)),
@@ -600,64 +668,77 @@ class _BlackboardViewState extends ConsumerState<BlackboardView> {
                   ),
                 ),
               ],
-            ),
-          ),
-        const VerticalDivider(width: 1),
-        // Right: @human Chat (Unified 50-message sliding window + scroll-up pagination)
-        Expanded(
-          flex: 2,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
-                decoration: const BoxDecoration(
-                  color: AppTheme.surface,
-                  border: Border(bottom: BorderSide(color: AppTheme.border)),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        _ChatHeaderIcon(channel: channel),
-                        const SizedBox(width: 10),
-                        Text(
+            );
+
+    Widget buildChatPane() => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              padding: EdgeInsets.fromLTRB(isCompact ? 12 : 16, 12, isCompact ? 12 : 16, 10),
+              decoration: const BoxDecoration(
+                color: AppTheme.surface,
+                border: Border(bottom: BorderSide(color: AppTheme.border)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      _ChatHeaderIcon(channel: channel),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
                           channel == 'human'
                               ? '@human Chat'
                               : channel == 'all'
                                   ? 'All Agent Comms'
                                   : '@$channel Comms',
-                          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: isCompact ? 15.5 : 17, fontWeight: FontWeight.w700),
                         ),
-                        if (channel == 'human' && unreadInbox.isNotEmpty) ...[
-                          const SizedBox(width: 8),
+                      ),
+                      if (!isMobile && channel == 'human' && unreadInbox.isNotEmpty) ...[
+                        const SizedBox(width: 8),
+                        StatusBadge(label: '${unreadInbox.length} unread', color: const Color(0xFFEC4899), dot: true),
+                      ],
+                      if (!isMobile && channel == 'human' && ackedCount > 0) ...[
+                        const SizedBox(width: 6),
+                        StatusBadge(label: '$ackedCount acked', color: AppTheme.amber, dot: true),
+                      ],
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: AppTheme.surfaceElevated,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: AppTheme.border),
+                        ),
+                        child: Text(
+                          '${chatState.mentions.length}${chatState.hasMore ? '+' : ''} msgs',
+                          style: AppTheme.monoStyle.copyWith(fontSize: 10.5, color: Colors.white54),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (isMobile && channel == 'human' && (unreadInbox.isNotEmpty || ackedCount > 0)) ...[
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        if (unreadInbox.isNotEmpty)
                           StatusBadge(label: '${unreadInbox.length} unread', color: const Color(0xFFEC4899), dot: true),
-                        ],
-                        if (channel == 'human' && ackedCount > 0) ...[
-                          const SizedBox(width: 6),
+                        if (ackedCount > 0)
                           StatusBadge(label: '$ackedCount acked', color: AppTheme.amber, dot: true),
-                        ],
-                        const Spacer(),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: AppTheme.surfaceElevated,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: AppTheme.border),
-                          ),
-                          child: Text(
-                            '${chatState.mentions.length}${chatState.hasMore ? '+' : ''} msgs',
-                            style: AppTheme.monoStyle.copyWith(fontSize: 10.5, color: Colors.white54),
-                          ),
-                        ),
                       ],
                     ),
-                    const SizedBox(height: 10),
-                    SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
+                  ],
+                  const SizedBox(height: 10),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
                           _ChannelChip(
                             label: '@human',
                             color: const Color(0xFFEC4899),
@@ -900,7 +981,80 @@ class _BlackboardViewState extends ConsumerState<BlackboardView> {
                 ),
               ),
             ],
+          );
+
+    if (isCompact) {
+      return Column(
+        children: [
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: const BoxDecoration(
+              color: AppTheme.surface,
+              border: Border(bottom: BorderSide(color: AppTheme.border)),
+            ),
+            child: SegmentedButton<int>(
+              showSelectedIcon: false,
+              segments: [
+                const ButtonSegment(
+                  value: 0,
+                  icon: Icon(Icons.dashboard_customize_outlined, size: 15),
+                  label: Text('Blackboard', style: TextStyle(fontSize: 12.5)),
+                ),
+                ButtonSegment(
+                  value: 1,
+                  icon: const Icon(Icons.forum_outlined, size: 15),
+                  label: Text(
+                    unreadInbox.isNotEmpty ? '@human Chat (${unreadInbox.length})' : '@human Chat',
+                    style: const TextStyle(fontSize: 12.5),
+                  ),
+                ),
+              ],
+              selected: {_mobilePaneIndex},
+              onSelectionChanged: (s) => setState(() => _mobilePaneIndex = s.first),
+            ),
           ),
+          Expanded(
+            child: _mobilePaneIndex == 0 ? buildBlackboardPane(showCollapseButton: false) : buildChatPane(),
+          ),
+        ],
+      );
+    }
+
+    return Row(
+      children: [
+        if (_leftCollapsed)
+          Container(
+            width: 48,
+            color: AppTheme.surface,
+            child: Column(
+              children: [
+                const SizedBox(height: 12),
+                IconButton(
+                  tooltip: 'Expand Shared Blackboard',
+                  icon: const Icon(Icons.chevron_right),
+                  onPressed: () => setState(() => _leftCollapsed = false),
+                ),
+                const SizedBox(height: 16),
+                const RotatedBox(
+                  quarterTurns: 3,
+                  child: Text(
+                    'Shared Blackboard',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.white60),
+                  ),
+                ),
+              ],
+            ),
+          )
+        else
+          Expanded(
+            flex: 3,
+            child: buildBlackboardPane(showCollapseButton: true),
+          ),
+        const VerticalDivider(width: 1),
+        Expanded(
+          flex: 2,
+          child: buildChatPane(),
         ),
       ],
     );

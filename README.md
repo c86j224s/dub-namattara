@@ -15,10 +15,16 @@
 
 ### 한 번에 빌드·실행 (권장)
 ```bash
-make run       # Flutter Web + Go 서버 빌드 후 :8787 실행
-make pull-run  # git pull 후 즉시 재빌드·실행
-make build     # 실행 없이 웹 + 서버 바이너리만 빌드
+make run              # Flutter Web + Go 서버 빌드 후 기본 127.0.0.1:8787 실행
+make run-tailnet      # Tailscale IPv4(tailscale ip -4)로 명시 바인딩 실행
+make run TAILNET=1    # 위와 동일 (PORT=9090 등 포트 지정 가능)
+make run HOST=10.0.0.5 PORT=8787  # 특정 명시적 IP로 직접 바인딩 실행
+make pull-run         # git pull 후 127.0.0.1:8787 재빌드·실행
+make pull-run-tailnet # git pull 후 Tailnet IP로 재빌드·실행
+make build            # 실행 없이 웹 + 서버 바이너리만 빌드
 ```
+
+> 보안을 위해 서버 `-addr` 인자는 `:8787`, `0.0.0.0:8787`, `[::]:8787` 같은 와일드카드 주소나 호스트명 대신 **명시적 IP(`ip:port`)**만 허용합니다.
 
 ### 1. Flutter Web 빌드
 ```bash
@@ -30,11 +36,11 @@ flutter build web
 ### 2. Go 서버 실행
 ```bash
 cd server
-go run ./cmd/server -addr :8787 -db ./data/dub-namattara.db -web-dir ../app/build/web
+go run ./cmd/server -addr 127.0.0.1:8787 -db ./data/dub-namattara.db -web-dir ../app/build/web
 ```
-- 웹 관리 콘솔: `http://localhost:8787/`
-- MCP Streamable HTTP 엔드포인트: `http://localhost:8787/mcp`
-- REST / SSE API: `http://localhost:8787/api/v1/*`
+- 웹 관리 콘솔: `http://127.0.0.1:8787/`
+- MCP Streamable HTTP 엔드포인트: `http://127.0.0.1:8787/mcp`
+- REST / SSE API: `http://127.0.0.1:8787/api/v1/*`
 
 ### 3. 테스트 실행
 ```bash

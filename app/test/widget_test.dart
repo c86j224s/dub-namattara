@@ -742,19 +742,19 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 220));
 
-    // Gentle independent ambient floating shifts each node organically without overlaps
+    // Gentle independent ambient floating shifts each node organically without overlaps (over 1.5s)
     final k1BeforeFloat = tester.getCenter(find.byKey(const ValueKey('kg-node-k-1')));
     final k3BeforeFloat = tester.getCenter(find.byKey(const ValueKey('kg-node-k-3')));
-    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(const Duration(milliseconds: 1500));
     final k1AfterFloat = tester.getCenter(find.byKey(const ValueKey('kg-node-k-1')));
     final k3AfterFloat = tester.getCenter(find.byKey(const ValueKey('kg-node-k-3')));
     final delta1 = k1AfterFloat - k1BeforeFloat;
     final delta3 = k3AfterFloat - k3BeforeFloat;
-    expect(delta1.distance, greaterThan(1.0));
+    expect(delta1.distance, greaterThan(3.0));
     expect(delta1.distance, lessThan(28.0));
-    expect(delta3.distance, greaterThan(1.0));
+    expect(delta3.distance, greaterThan(3.0));
     expect(delta3.distance, lessThan(28.0));
-    expect((delta1 - delta3).distance, greaterThan(0.5));
+    expect((delta1 - delta3).distance, greaterThan(2.0));
     for (var i = 0; i < nodes.length; i++) {
       final r1 = tester.getRect(find.byKey(ValueKey('kg-node-${nodes[i].id}')));
       for (var j = i + 1; j < nodes.length; j++) {
@@ -762,6 +762,25 @@ void main() {
         expect(r1.overlaps(r2), isFalse);
       }
     }
+
+    // Even when zoomed out, ambient floating remains clearly visible without overlaps
+    await tester.tap(find.byIcon(Icons.remove));
+    await tester.tap(find.byIcon(Icons.remove));
+    await tester.pump();
+    final k1ZoomedOutBefore = tester.getCenter(find.byKey(const ValueKey('kg-node-k-1')));
+    await tester.pump(const Duration(milliseconds: 1500));
+    final k1ZoomedOutAfter = tester.getCenter(find.byKey(const ValueKey('kg-node-k-1')));
+    expect((k1ZoomedOutAfter - k1ZoomedOutBefore).distance, greaterThan(1.5));
+    for (var i = 0; i < nodes.length; i++) {
+      final r1 = tester.getRect(find.byKey(ValueKey('kg-node-${nodes[i].id}')));
+      for (var j = i + 1; j < nodes.length; j++) {
+        final r2 = tester.getRect(find.byKey(ValueKey('kg-node-${nodes[j].id}')));
+        expect(r1.overlaps(r2), isFalse);
+      }
+    }
+    await tester.tap(find.text('Fit'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 220));
 
     double opacityFor(String id) {
       final ancestor = find.ancestor(
@@ -793,12 +812,12 @@ void main() {
 
     // Dragging k-1 repositions it and reveals Reset Layout, which restores the auto layout
     final beforeDrag = tester.getCenter(find.byKey(const ValueKey('kg-node-k-1')));
-    await tester.drag(find.byKey(const ValueKey('kg-node-k-1')), const Offset(60, 40));
+    await tester.drag(find.byKey(const ValueKey('kg-node-k-1')), const Offset(90, 60));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 220));
 
     final afterDrag = tester.getCenter(find.byKey(const ValueKey('kg-node-k-1')));
-    expect(afterDrag.dx - beforeDrag.dx, greaterThan(20.0));
+    expect(afterDrag.dx - beforeDrag.dx, greaterThan(40.0));
     expect(find.text('Reset Layout'), findsOneWidget);
 
     await tester.tap(find.text('Reset Layout'));
@@ -806,12 +825,296 @@ void main() {
     await tester.pump(const Duration(milliseconds: 220));
 
     final afterReset = tester.getCenter(find.byKey(const ValueKey('kg-node-k-1')));
-    expect((afterReset - beforeDrag).distance, lessThan(12.0));
+    expect((afterReset - beforeDrag).distance, lessThan(20.0));
     expect(find.text('Reset Layout'), findsNothing);
+  });
+
+  testWidgets('Mobile layout (390x844) renders all 5 views and Project Hub without overflow',
+      (WidgetTester tester) async {
+    final now = DateTime(2026, 12, 18, 10, 0);
+    final mockProjects = [
+      Project(
+        id: 'p-1',
+        slug: 'mobile-alpha',
+        name: 'Mobile Alpha Workspace',
+        description: 'Responsive Tailnet console test',
+        rootPath: '/Users/dev/mobile-alpha',
+        autopilot: true,
+        activeRoles: 1,
+        activeSessions: 1,
+        connectedRoleSlugs: const ['backend'],
+        humanUnread: 1,
+        tmuxRunning: true,
+        tmuxActiveWindows: 1,
+        createdAt: now,
+        updatedAt: now,
+      ),
+    ];
+    final mockRoles = [
+      Role(
+        id: 'r-human',
+        projectId: 'p-1',
+        slug: 'human',
+        name: 'Human Operator',
+        description: 'Product owner',
+        scope: RoleScope(),
+        isHuman: true,
+      ),
+      Role(
+        id: 'r-be',
+        projectId: 'p-1',
+        slug: 'backend',
+        name: 'Backend Engineer',
+        description: 'Go API and SQLite engine',
+        scope: RoleScope(paths: const ['server/'], modules: const ['api'], tags: const ['go']),
+        launcher: const RoleLauncher(agent: 'codex', model: 'gpt-6.3-astra', effort: 'high'),
+        isHuman: false,
+        sessions: [
+          AgentSession(
+            id: 's-1',
+            projectId: 'p-1',
+            roleId: 'r-be',
+            roleSlug: 'backend',
+            clientType: 'codex',
+            clientLabel: 'tmux-backend',
+            model: 'gpt-6.3-astra',
+            reasoningEffort: 'high',
+            status: 'active',
+            attachedAt: now,
+            lastSeenAt: now,
+          ),
+        ],
+      ),
+    ];
+    final mockPosts = [
+      BlackboardPost(
+        id: 'bp-1',
+        authorRoleSlug: 'chief',
+        parentPostId: '',
+        title: 'Tailnet Mobile Check',
+        content: 'Verify narrow viewport responsiveness across all panes.',
+        pinned: true,
+        tags: const ['ui'],
+        createdAt: now,
+      ),
+    ];
+    final mockMentions = [
+      Mention(
+        id: 'm-1',
+        targetRoleSlug: 'human',
+        fromRoleSlug: 'backend',
+        sourceType: 'direct',
+        sourceId: '',
+        message: 'Ready for mobile review.',
+        status: 'unread',
+        createdAt: now,
+      ),
+    ];
+    final mockDag = DAGData(
+      nodes: [
+        DAGNode(
+          id: 'g-1',
+          projectId: 'p-1',
+          kind: 'goal',
+          title: 'Mobile UI Support',
+          description: 'Make console usable on phones over Tailnet',
+          status: 'in_progress',
+          priority: 10,
+          ownerRoleId: 'r-be',
+          ownerRoleSlug: 'backend',
+          claimedBySessionId: '',
+          revision: 1,
+          updatedAt: now,
+        ),
+        DAGNode(
+          id: 't-1',
+          projectId: 'p-1',
+          kind: 'task',
+          title: 'Responsive Shell Nav',
+          description: 'Switch to bottom navigation bar below 760px',
+          status: 'in_progress',
+          priority: 8,
+          ownerRoleId: 'r-be',
+          ownerRoleSlug: 'backend',
+          claimedBySessionId: '',
+          revision: 2,
+          updatedAt: now,
+        ),
+      ],
+      edges: [DAGEdge(id: 'de-1', fromNodeId: 't-1', toNodeId: 'g-1', relation: 'spawned_from')],
+      links: const [],
+    );
+    final mockKnowledge = KnowledgeGraphData(
+      nodes: [
+        KnowledgeNode(
+          id: 'k-1',
+          projectId: 'p-1',
+          scope: 'project',
+          ownerRoleId: '',
+          ownerRoleSlug: '',
+          kind: 'decision',
+          title: 'Mobile Breakpoint 760',
+          content: 'Switch navigation rail to bottom bar under 760px.',
+          tags: const ['ui'],
+          status: 'active',
+          revision: 1,
+          supersedesId: '',
+          updatedAt: now,
+        ),
+        KnowledgeNode(
+          id: 'k-2',
+          projectId: 'p-1',
+          scope: 'role',
+          ownerRoleId: 'r-be',
+          ownerRoleSlug: 'backend',
+          kind: 'fact',
+          title: 'Explicit Bind IP',
+          content: 'Server defaults to 127.0.0.1:8787 or Tailnet IP.',
+          tags: const ['net'],
+          status: 'active',
+          revision: 1,
+          supersedesId: '',
+          updatedAt: now,
+        ),
+      ],
+      edges: [
+        KnowledgeEdge(
+          id: 'ke-1',
+          fromId: 'k-1',
+          toId: 'k-2',
+          relation: 'relates_to',
+          note: '',
+        ),
+      ],
+      dagLinks: const [],
+    );
+    final mockEvents = [
+      ActivityEvent(
+        id: 'ev-1',
+        actorRoleSlug: 'backend',
+        clientType: 'codex',
+        action: 'session.attached',
+        targetType: 'role',
+        targetId: 'r-be',
+        crossDomain: false,
+        summary: '@backend attached on mobile-alpha',
+        createdAt: now,
+      ),
+    ];
+
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          selectedProjectIdProvider.overrideWith(_FixedProjectNotifier.new),
+          projectsProvider.overrideWith((ref) async => mockProjects),
+          rolesProvider.overrideWith((ref) async => mockRoles),
+          tmuxStatusProvider.overrideWith((ref) async => null),
+          blackboardProvider.overrideWith((ref) async => mockPosts),
+          humanInboxProvider.overrideWith((ref) async => mockMentions),
+          humanChatProvider.overrideWith(() => _FakeHumanChatNotifier(mockMentions)),
+          dagProvider.overrideWith((ref) async => mockDag),
+          knowledgeProvider.overrideWith((ref) async => mockKnowledge),
+          activityProvider.overrideWith((ref) async => mockEvents),
+          workLogsProvider.overrideWith((ref, key) async => <WorkLog>[]),
+          knowledgeHistoryProvider.overrideWith((ref, key) async => <KnowledgeNode>[]),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: const AppShell(),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(tester.takeException(), isNull);
+
+    // Bottom NavigationBar replaces desktop sidebar rail on phone viewport
+    expect(find.byType(NavigationBar), findsOneWidget);
+    expect(find.text('MCP v1'), findsNothing);
+    expect(find.text('@human'), findsOneWidget);
+
+    await tester.scrollUntilVisible(find.text('@backend'), 300.0, scrollable: find.byType(Scrollable).last);
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.text('@backend'), findsOneWidget);
+
+    // Tab 1: Blackboard / Chat mobile switcher
+    await tester.tap(find.text('Board'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(tester.takeException(), isNull);
+    expect(find.text('Tailnet Mobile Check'), findsOneWidget);
+
+    await tester.tap(find.textContaining('@human Chat'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(tester.takeException(), isNull);
+    expect(find.text('Ready for mobile review.'), findsOneWidget);
+
+    // Tab 2: DAG + mobile bottom-sheet detail drawer
+    await tester.tap(find.text('DAG'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(tester.takeException(), isNull);
+    expect(find.text('Responsive Shell Nav'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Responsive Shell Nav'));
+    await tester.pump();
+    await tester.tap(find.text('Responsive Shell Nav'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.byIcon(Icons.close).first);
+    await tester.pump();
+
+    // Tab 3: Knowledge Graph (keep pump rather than pumpAndSettle due to ambient animation)
+    await tester.tap(find.descendant(of: find.byType(NavigationBar), matching: find.text('Graph')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(tester.takeException(), isNull);
+    expect(find.text('Mobile Breakpoint 760'), findsOneWidget);
+
+    // Tab 4: Activity feed
+    await tester.tap(find.text('Activity'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(tester.takeException(), isNull);
+    expect(find.text('@backend attached on mobile-alpha'), findsOneWidget);
+
+    // Open and close Project Hub dialog on 390px screen
+    await tester.tap(find.text('Mobile Alpha Workspace'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(tester.takeException(), isNull);
+    expect(find.text('Project Hub'), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.close).first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(tester.takeException(), isNull);
   });
 }
 
 class _FixedProjectNotifier extends SelectedProjectNotifier {
   @override
   String? build() => 'p-1';
+}
+
+class _FakeHumanChatNotifier extends HumanChatNotifier {
+  final List<Mention> initialMentions;
+  _FakeHumanChatNotifier(this.initialMentions);
+
+  @override
+  HumanChatState build() => HumanChatState(
+        projectId: 'p-1',
+        channel: 'human',
+        mentions: initialMentions,
+      );
 }

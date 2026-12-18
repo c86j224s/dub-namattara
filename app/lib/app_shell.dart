@@ -113,256 +113,411 @@ class _AppShellState extends ConsumerState<AppShell> {
       ActivityView(key: ValueKey('view_activity')),
     ];
 
-    return Scaffold(
-      body: Column(
-        children: [
-          // Top Command Bar
-          Container(
-            height: 60,
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            decoration: const BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [Color(0xFF101624), AppTheme.surface],
-              ),
-              border: Border(bottom: BorderSide(color: AppTheme.border)),
+    final isMobile = AppLayout.isMobile(context);
+
+    Widget buildHumanUnreadPill({bool compact = false}) => InkWell(
+          borderRadius: BorderRadius.circular(999),
+          onTap: () => setState(() => _tabIndex = 1),
+          child: Container(
+            padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 11, vertical: compact ? 4 : 5),
+            decoration: BoxDecoration(
+              color: const Color(0xFFEC4899).withValues(alpha: 0.18),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: const Color(0xFFEC4899).withValues(alpha: 0.7)),
+              boxShadow: [
+                BoxShadow(
+                  color: const Color(0xFFEC4899).withValues(alpha: 0.2),
+                  blurRadius: 12,
+                ),
+              ],
             ),
             child: Row(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                const TabletEmblem(size: 32),
-                const SizedBox(width: 11),
-                const Text(
-                  'dub-namattara',
-                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16, letterSpacing: -0.3),
-                ),
-                const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: AppTheme.gold.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(6),
-                    border: Border.all(color: AppTheme.gold.withValues(alpha: 0.35)),
-                  ),
-                  child: const Text(
-                    '운명의 서판',
-                    style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: AppTheme.gold),
+                const PulsingDot(color: Color(0xFFEC4899), size: 7, animate: true),
+                const SizedBox(width: 5),
+                Text(
+                  compact ? '@$unreadCount' : '@human ($unreadCount)',
+                  style: TextStyle(
+                    fontSize: compact ? 11 : 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: const Color(0xFFF472B6),
                   ),
                 ),
-                const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 12),
-                  child: Text('/', style: TextStyle(color: Colors.white24, fontSize: 18)),
-                ),
-                Expanded(
-                  child: Row(
-                    children: [
-                      if (activeProject != null) ...[
-                        Flexible(
-                          child: _ProjectSwitcherButton(
-                            activeProject: activeProject,
-                            projects: projects,
-                            onTap: () => _showProjectHubDialog(context, activeProject.id),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                      ],
-                      SizedBox(
-                        height: 36,
-                        child: OutlinedButton.icon(
-                          onPressed: () => _showCreateProjectDialog(context),
-                          icon: const Icon(Icons.add, size: 16),
-                          label: const Text('New Project', style: TextStyle(fontSize: 12.5)),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 12),
-                if (activeProject != null) ...[
-                  _AutopilotTogglePill(
-                    autopilot: activeProject.autopilot,
-                    onToggle: () async {
-                      final next = !activeProject.autopilot;
-                      try {
-                        await ref.read(apiClientProvider).setProjectAutopilot(activeProject.id, next);
-                        ref.invalidate(projectsProvider);
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text(
-                                next
-                                    ? 'Autopilot ON — @chief also monitors @human inbox'
-                                    : 'Supervised mode — @chief acts on delegation only',
-                              ),
-                              duration: const Duration(seconds: 2),
-                            ),
-                          );
-                        }
-                      } catch (e) {
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('Failed to toggle autopilot: $e')),
-                          );
-                        }
-                      }
-                    },
-                  ),
-                  const SizedBox(width: 8),
-                ],
-                if (activeProjectId != null) ...[
-                  MetricPill(
-                    label: 'online',
-                    value: '$activeSessions',
-                    color: activeSessions > 0 ? AppTheme.emerald : const Color(0xFF94A3B8),
-                    pulse: activeSessions > 0,
-                  ),
-                  const SizedBox(width: 8),
-                ],
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: (sseConnected ? AppTheme.emerald : AppTheme.amber).withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(
-                      color: (sseConnected ? AppTheme.emerald : AppTheme.amber).withValues(alpha: 0.45),
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      PulsingDot(
-                        color: sseConnected ? AppTheme.emerald : AppTheme.amber,
-                        size: 7,
-                        animate: sseConnected,
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        sseConnected ? 'LIVE SSE' : 'POLLING',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.4,
-                          color: sseConnected ? AppTheme.emerald : AppTheme.amber,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                if (unreadCount > 0) ...[
-                  const SizedBox(width: 10),
-                  InkWell(
-                    borderRadius: BorderRadius.circular(999),
-                    onTap: () => setState(() => _tabIndex = 1),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFEC4899).withValues(alpha: 0.18),
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(color: const Color(0xFFEC4899).withValues(alpha: 0.7)),
-                        boxShadow: [
-                          BoxShadow(
-                            color: const Color(0xFFEC4899).withValues(alpha: 0.2),
-                            blurRadius: 12,
-                          ),
-                        ],
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const PulsingDot(color: Color(0xFFEC4899), size: 7, animate: true),
-                          const SizedBox(width: 6),
-                          Text(
-                            '@human ($unreadCount)',
-                            style: const TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w700,
-                              color: Color(0xFFF472B6),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
               ],
             ),
           ),
+        );
+
+    Widget buildSseBadge() => Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          decoration: BoxDecoration(
+            color: (sseConnected ? AppTheme.emerald : AppTheme.amber).withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: (sseConnected ? AppTheme.emerald : AppTheme.amber).withValues(alpha: 0.45),
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              PulsingDot(
+                color: sseConnected ? AppTheme.emerald : AppTheme.amber,
+                size: 7,
+                animate: sseConnected,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                sseConnected ? 'LIVE SSE' : 'POLLING',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.4,
+                  color: sseConnected ? AppTheme.emerald : AppTheme.amber,
+                ),
+              ),
+            ],
+          ),
+        );
+
+    Future<void> toggleAutopilot() async {
+      if (activeProject == null) return;
+      final next = !activeProject.autopilot;
+      try {
+        await ref.read(apiClientProvider).setProjectAutopilot(activeProject.id, next);
+        ref.invalidate(projectsProvider);
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                next
+                    ? 'Autopilot ON — @chief also monitors @human inbox'
+                    : 'Supervised mode — @chief acts on delegation only',
+              ),
+              duration: const Duration(seconds: 2),
+            ),
+          );
+        }
+      } catch (e) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Failed to toggle autopilot: $e')),
+          );
+        }
+      }
+    }
+
+    Widget buildNavBadgeIcon(IconData icon, int count, Color color) {
+      if (count <= 0) return Icon(icon);
+      return Badge(
+        backgroundColor: color,
+        textColor: Colors.black,
+        label: Text(
+          count > 99 ? '99+' : '$count',
+          style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700),
+        ),
+        child: Icon(icon),
+      );
+    }
+
+    return Scaffold(
+      bottomNavigationBar: isMobile
+          ? SafeArea(
+              top: false,
+              child: Container(
+                decoration: const BoxDecoration(
+                  color: AppTheme.surface,
+                  border: Border(top: BorderSide(color: AppTheme.border)),
+                ),
+                child: NavigationBar(
+                  height: 62,
+                  backgroundColor: AppTheme.surface,
+                  indicatorColor: AppTheme.gold.withValues(alpha: 0.16),
+                  selectedIndex: _tabIndex,
+                  labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+                  onDestinationSelected: (idx) => setState(() => _tabIndex = idx),
+                  destinations: [
+                    NavigationDestination(
+                      icon: buildNavBadgeIcon(Icons.groups_outlined, activeSessions, AppTheme.emerald),
+                      selectedIcon: buildNavBadgeIcon(Icons.groups, activeSessions, AppTheme.emerald),
+                      label: 'Roles',
+                    ),
+                    NavigationDestination(
+                      icon: buildNavBadgeIcon(Icons.forum_outlined, unreadCount, const Color(0xFFEC4899)),
+                      selectedIcon: buildNavBadgeIcon(Icons.forum, unreadCount, const Color(0xFFEC4899)),
+                      label: 'Board',
+                    ),
+                    NavigationDestination(
+                      icon: buildNavBadgeIcon(Icons.account_tree_outlined, activeTasks, AppTheme.cyan),
+                      selectedIcon: buildNavBadgeIcon(Icons.account_tree, activeTasks, AppTheme.cyan),
+                      label: 'DAG',
+                    ),
+                    const NavigationDestination(
+                      icon: Icon(Icons.psychology_outlined),
+                      selectedIcon: Icon(Icons.psychology),
+                      label: 'Graph',
+                    ),
+                    const NavigationDestination(
+                      icon: Icon(Icons.bolt_outlined),
+                      selectedIcon: Icon(Icons.bolt),
+                      label: 'Activity',
+                    ),
+                  ],
+                ),
+              ),
+            )
+          : null,
+      body: Column(
+        children: [
+          // Top Command Bar
+          if (isMobile)
+            SafeArea(
+              bottom: false,
+              child: Container(
+                decoration: const BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [Color(0xFF101624), AppTheme.surface],
+                  ),
+                  border: Border(bottom: BorderSide(color: AppTheme.border)),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+                      child: Row(
+                        children: [
+                          const TabletEmblem(size: 26),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: activeProject != null
+                                ? _ProjectSwitcherButton(
+                                    activeProject: activeProject,
+                                    projects: projects,
+                                    compact: true,
+                                    onTap: () => _showProjectHubDialog(context, activeProject.id),
+                                  )
+                                : const Text(
+                                    'dub-namattara',
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15, letterSpacing: -0.3),
+                                  ),
+                          ),
+                          const SizedBox(width: 6),
+                          SizedBox(
+                            width: 34,
+                            height: 34,
+                            child: OutlinedButton(
+                              style: OutlinedButton.styleFrom(
+                                padding: EdgeInsets.zero,
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+                              ),
+                              onPressed: () => _showCreateProjectDialog(context),
+                              child: const Tooltip(
+                                message: 'New Project',
+                                child: Icon(Icons.add, size: 17),
+                              ),
+                            ),
+                          ),
+                          if (unreadCount > 0) ...[
+                            const SizedBox(width: 6),
+                            buildHumanUnreadPill(compact: true),
+                          ],
+                        ],
+                      ),
+                    ),
+                    if (activeProject != null)
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                        child: Row(
+                          children: [
+                            _AutopilotTogglePill(
+                              autopilot: activeProject.autopilot,
+                              onToggle: toggleAutopilot,
+                            ),
+                            const SizedBox(width: 6),
+                            MetricPill(
+                              label: 'online',
+                              value: '$activeSessions',
+                              color: activeSessions > 0 ? AppTheme.emerald : const Color(0xFF94A3B8),
+                              pulse: activeSessions > 0,
+                            ),
+                            const SizedBox(width: 6),
+                            buildSseBadge(),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            )
+          else
+            Container(
+              height: 60,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Color(0xFF101624), AppTheme.surface],
+                ),
+                border: Border(bottom: BorderSide(color: AppTheme.border)),
+              ),
+              child: Row(
+                children: [
+                  const TabletEmblem(size: 32),
+                  const SizedBox(width: 11),
+                  const Text(
+                    'dub-namattara',
+                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16, letterSpacing: -0.3),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: AppTheme.gold.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: AppTheme.gold.withValues(alpha: 0.35)),
+                    ),
+                    child: const Text(
+                      '운명의 서판',
+                      style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: AppTheme.gold),
+                    ),
+                  ),
+                  const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 12),
+                    child: Text('/', style: TextStyle(color: Colors.white24, fontSize: 18)),
+                  ),
+                  Expanded(
+                    child: Row(
+                      children: [
+                        if (activeProject != null) ...[
+                          Flexible(
+                            child: _ProjectSwitcherButton(
+                              activeProject: activeProject,
+                              projects: projects,
+                              onTap: () => _showProjectHubDialog(context, activeProject.id),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
+                        SizedBox(
+                          height: 36,
+                          child: OutlinedButton.icon(
+                            onPressed: () => _showCreateProjectDialog(context),
+                            icon: const Icon(Icons.add, size: 16),
+                            label: const Text('New Project', style: TextStyle(fontSize: 12.5)),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  if (activeProject != null) ...[
+                    _AutopilotTogglePill(
+                      autopilot: activeProject.autopilot,
+                      onToggle: toggleAutopilot,
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  if (activeProjectId != null) ...[
+                    MetricPill(
+                      label: 'online',
+                      value: '$activeSessions',
+                      color: activeSessions > 0 ? AppTheme.emerald : const Color(0xFF94A3B8),
+                      pulse: activeSessions > 0,
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  buildSseBadge(),
+                  if (unreadCount > 0) ...[
+                    const SizedBox(width: 10),
+                    buildHumanUnreadPill(),
+                  ],
+                ],
+              ),
+            ),
           // Main Workspace
           Expanded(
             child: Row(
               children: [
-                // Custom Obsidian Navigation Sidebar
-                Container(
-                  width: 92,
-                  decoration: const BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [AppTheme.surface, Color(0xFF0A0D15)],
+                if (!isMobile)
+                  // Custom Obsidian Navigation Sidebar
+                  Container(
+                    width: 92,
+                    decoration: const BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [AppTheme.surface, Color(0xFF0A0D15)],
+                      ),
+                      border: Border(right: BorderSide(color: AppTheme.border)),
                     ),
-                    border: Border(right: BorderSide(color: AppTheme.border)),
-                  ),
-                  child: Column(
-                    children: [
-                      const SizedBox(height: 12),
-                      _NavRailItem(
-                        icon: Icons.groups_outlined,
-                        selectedIcon: Icons.groups,
-                        label: 'Roles',
-                        selected: _tabIndex == 0,
-                        badgeCount: activeSessions,
-                        badgeColor: AppTheme.emerald,
-                        onTap: () => setState(() => _tabIndex = 0),
-                      ),
-                      _NavRailItem(
-                        icon: Icons.forum_outlined,
-                        selectedIcon: Icons.forum,
-                        label: 'Blackboard',
-                        selected: _tabIndex == 1,
-                        badgeCount: unreadCount,
-                        badgeColor: const Color(0xFFEC4899),
-                        onTap: () => setState(() => _tabIndex = 1),
-                      ),
-                      _NavRailItem(
-                        icon: Icons.account_tree_outlined,
-                        selectedIcon: Icons.account_tree,
-                        label: 'DAG',
-                        selected: _tabIndex == 2,
-                        badgeCount: activeTasks,
-                        badgeColor: AppTheme.cyan,
-                        onTap: () => setState(() => _tabIndex = 2),
-                      ),
-                      _NavRailItem(
-                        icon: Icons.psychology_outlined,
-                        selectedIcon: Icons.psychology,
-                        label: 'Knowledge',
-                        selected: _tabIndex == 3,
-                        onTap: () => setState(() => _tabIndex = 3),
-                      ),
-                      _NavRailItem(
-                        icon: Icons.bolt_outlined,
-                        selectedIcon: Icons.bolt,
-                        label: 'Activity',
-                        selected: _tabIndex == 4,
-                        onTap: () => setState(() => _tabIndex = 4),
-                      ),
-                      const Spacer(),
-                      Container(
-                        margin: const EdgeInsets.only(bottom: 14),
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: AppTheme.surfaceElevated,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: AppTheme.border),
+                    child: Column(
+                      children: [
+                        const SizedBox(height: 12),
+                        _NavRailItem(
+                          icon: Icons.groups_outlined,
+                          selectedIcon: Icons.groups,
+                          label: 'Roles',
+                          selected: _tabIndex == 0,
+                          badgeCount: activeSessions,
+                          badgeColor: AppTheme.emerald,
+                          onTap: () => setState(() => _tabIndex = 0),
                         ),
-                        child: Text(
-                          'MCP v1',
-                          style: AppTheme.monoStyle.copyWith(fontSize: 10, color: Colors.white38),
+                        _NavRailItem(
+                          icon: Icons.forum_outlined,
+                          selectedIcon: Icons.forum,
+                          label: 'Blackboard',
+                          selected: _tabIndex == 1,
+                          badgeCount: unreadCount,
+                          badgeColor: const Color(0xFFEC4899),
+                          onTap: () => setState(() => _tabIndex = 1),
                         ),
-                      ),
-                    ],
+                        _NavRailItem(
+                          icon: Icons.account_tree_outlined,
+                          selectedIcon: Icons.account_tree,
+                          label: 'DAG',
+                          selected: _tabIndex == 2,
+                          badgeCount: activeTasks,
+                          badgeColor: AppTheme.cyan,
+                          onTap: () => setState(() => _tabIndex = 2),
+                        ),
+                        _NavRailItem(
+                          icon: Icons.psychology_outlined,
+                          selectedIcon: Icons.psychology,
+                          label: 'Knowledge',
+                          selected: _tabIndex == 3,
+                          onTap: () => setState(() => _tabIndex = 3),
+                        ),
+                        _NavRailItem(
+                          icon: Icons.bolt_outlined,
+                          selectedIcon: Icons.bolt,
+                          label: 'Activity',
+                          selected: _tabIndex == 4,
+                          onTap: () => setState(() => _tabIndex = 4),
+                        ),
+                        const Spacer(),
+                        Container(
+                          margin: const EdgeInsets.only(bottom: 14),
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: AppTheme.surfaceElevated,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: AppTheme.border),
+                          ),
+                          child: Text(
+                            'MCP v1',
+                            style: AppTheme.monoStyle.copyWith(fontSize: 10, color: Colors.white38),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
                 // Ambient Stage
                 Expanded(
                   child: Stack(
@@ -461,16 +616,18 @@ class _AppShellState extends ConsumerState<AppShell> {
           ],
         ),
         content: SizedBox(
-          width: 400,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(controller: slugCtrl, decoration: const InputDecoration(labelText: 'Slug (e.g. my-app)')),
-              const SizedBox(height: 12),
-              TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Name')),
-              const SizedBox(height: 12),
-              TextField(controller: descCtrl, maxLines: 2, decoration: const InputDecoration(labelText: 'Description')),
-            ],
+          width: AppLayout.dialogWidth(ctx, 400),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(controller: slugCtrl, decoration: const InputDecoration(labelText: 'Slug (e.g. my-app)')),
+                const SizedBox(height: 12),
+                TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Name')),
+                const SizedBox(height: 12),
+                TextField(controller: descCtrl, maxLines: 2, decoration: const InputDecoration(labelText: 'Description')),
+              ],
+            ),
           ),
         ),
         actions: [
@@ -495,11 +652,13 @@ class _ProjectSwitcherButton extends StatelessWidget {
   final Project activeProject;
   final List<Project> projects;
   final VoidCallback onTap;
+  final bool compact;
 
   const _ProjectSwitcherButton({
     required this.activeProject,
     required this.projects,
     required this.onTap,
+    this.compact = false,
   });
 
   @override
@@ -509,6 +668,13 @@ class _ProjectSwitcherButton extends StatelessWidget {
     final otherTooltip = otherLiveProjects
         .map((p) => '@${p.slug}: ${p.activeRoles > 0 ? '${p.activeRoles} role(s)' : 'tmux'}')
         .join('\n');
+
+    final nameText = Text(
+      compact ? activeProject.name : '${activeProject.name} (${activeProject.slug})',
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(fontSize: compact ? 12.5 : 13, fontWeight: FontWeight.w600, color: Colors.white),
+    );
 
     return Tooltip(
       message: otherLiveProjects.isEmpty
@@ -525,25 +691,23 @@ class _ProjectSwitcherButton extends StatelessWidget {
           onTap: onTap,
           child: Container(
             height: 36,
-            padding: const EdgeInsets.symmetric(horizontal: 11),
+            padding: EdgeInsets.symmetric(horizontal: compact ? 9 : 11),
             child: Row(
-              mainAxisSize: MainAxisSize.min,
+              mainAxisSize: compact ? MainAxisSize.max : MainAxisSize.min,
               children: [
                 const Icon(Icons.layers_outlined, size: 15, color: AppTheme.cyan),
                 const SizedBox(width: 7),
-                Flexible(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 230),
-                    child: Text(
-                      '${activeProject.name} (${activeProject.slug})',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.white),
+                if (compact)
+                  Expanded(child: nameText)
+                else
+                  Flexible(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 230),
+                      child: nameText,
                     ),
                   ),
-                ),
                 if (activeProject.activeRoles > 0) ...[
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 6),
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(
@@ -572,7 +736,7 @@ class _ProjectSwitcherButton extends StatelessWidget {
                     ),
                   ),
                 ] else if (activeProject.tmuxRunning) ...[
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 6),
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(
@@ -586,7 +750,7 @@ class _ProjectSwitcherButton extends StatelessWidget {
                     ),
                   ),
                 ],
-                if (otherLiveProjects.isNotEmpty) ...[
+                if (!compact && otherLiveProjects.isNotEmpty) ...[
                   const SizedBox(width: 6),
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -601,7 +765,7 @@ class _ProjectSwitcherButton extends StatelessWidget {
                     ),
                   ),
                 ],
-                const SizedBox(width: 6),
+                const SizedBox(width: 4),
                 const Icon(Icons.unfold_more, size: 16, color: Colors.white54),
               ],
             ),

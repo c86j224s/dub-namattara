@@ -114,12 +114,14 @@ class _ProjectHubDialogState extends ConsumerState<ProjectHubDialog> {
     final totalActiveRoles = projects.fold<int>(0, (sum, p) => sum + p.activeRoles);
     final visible = _sortAndFilter(projects);
 
+    final isMobile = AppLayout.isMobile(context);
+
     return Dialog(
-      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+      insetPadding: EdgeInsets.symmetric(horizontal: isMobile ? 10 : 24, vertical: isMobile ? 16 : 24),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 840, maxHeight: 680),
         child: Padding(
-          padding: const EdgeInsets.all(20),
+          padding: EdgeInsets.all(isMobile ? 14 : 20),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -127,24 +129,28 @@ class _ProjectHubDialogState extends ConsumerState<ProjectHubDialog> {
               Row(
                 children: [
                   const TabletEmblem(size: 28),
-                  const SizedBox(width: 12),
-                  const Expanded(
+                  const SizedBox(width: 10),
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
                           'Project Hub',
-                          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, letterSpacing: -0.3),
+                          style: TextStyle(fontSize: isMobile ? 16 : 18, fontWeight: FontWeight.w800, letterSpacing: -0.3),
                         ),
-                        SizedBox(height: 2),
-                        Text(
-                          'Switch workspace & monitor connected roles across all projects',
-                          style: TextStyle(fontSize: 12.5, color: Colors.white54),
-                        ),
+                        if (!isMobile) ...[
+                          const SizedBox(height: 2),
+                          const Text(
+                            'Switch workspace & monitor connected roles across all projects',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 12.5, color: Colors.white54),
+                          ),
+                        ],
                       ],
                     ),
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 6),
                   Tooltip(
                     message: 'Refresh connection status',
                     child: IconButton(
@@ -159,9 +165,9 @@ class _ProjectHubDialogState extends ConsumerState<ProjectHubDialog> {
                       widget.onCreateProject();
                     },
                     icon: const Icon(Icons.add, size: 16),
-                    label: const Text('New Project', style: TextStyle(fontSize: 12.5)),
+                    label: Text(isMobile ? 'New' : 'New Project', style: const TextStyle(fontSize: 12.5)),
                   ),
-                  const SizedBox(width: 6),
+                  const SizedBox(width: 4),
                   IconButton(
                     onPressed: () => Navigator.of(context).pop(),
                     icon: const Icon(Icons.close, size: 19),
@@ -193,44 +199,83 @@ class _ProjectHubDialogState extends ConsumerState<ProjectHubDialog> {
               ),
               const SizedBox(height: 14),
               // Search & Filter Bar
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _searchCtrl,
-                      onChanged: (_) => setState(() {}),
-                      style: const TextStyle(fontSize: 13),
-                      decoration: InputDecoration(
-                        hintText: 'Filter by name, slug, path, or @role...',
-                        prefixIcon: const Icon(Icons.search, size: 18),
-                        suffixIcon: _searchCtrl.text.isEmpty
-                            ? null
-                            : IconButton(
-                                icon: const Icon(Icons.clear, size: 16),
-                                onPressed: () {
-                                  _searchCtrl.clear();
-                                  setState(() {});
-                                },
-                              ),
-                        isDense: true,
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              if (isMobile) ...[
+                TextField(
+                  controller: _searchCtrl,
+                  onChanged: (_) => setState(() {}),
+                  style: const TextStyle(fontSize: 13),
+                  decoration: InputDecoration(
+                    hintText: 'Filter by name, slug, path, or @role...',
+                    prefixIcon: const Icon(Icons.search, size: 18),
+                    suffixIcon: _searchCtrl.text.isEmpty
+                        ? null
+                        : IconButton(
+                            icon: const Icon(Icons.clear, size: 16),
+                            onPressed: () {
+                              _searchCtrl.clear();
+                              setState(() {});
+                            },
+                          ),
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    ChoiceChip(
+                      label: Text('All ($totalProjects)', style: const TextStyle(fontSize: 12)),
+                      selected: !_connectedOnly,
+                      onSelected: (_) => setState(() => _connectedOnly = false),
+                    ),
+                    ChoiceChip(
+                      label: Text('Connected only ($liveProjects)', style: const TextStyle(fontSize: 12)),
+                      selected: _connectedOnly,
+                      onSelected: (_) => setState(() => _connectedOnly = true),
+                    ),
+                  ],
+                ),
+              ] else
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _searchCtrl,
+                        onChanged: (_) => setState(() {}),
+                        style: const TextStyle(fontSize: 13),
+                        decoration: InputDecoration(
+                          hintText: 'Filter by name, slug, path, or @role...',
+                          prefixIcon: const Icon(Icons.search, size: 18),
+                          suffixIcon: _searchCtrl.text.isEmpty
+                              ? null
+                              : IconButton(
+                                  icon: const Icon(Icons.clear, size: 16),
+                                  onPressed: () {
+                                    _searchCtrl.clear();
+                                    setState(() {});
+                                  },
+                                ),
+                          isDense: true,
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 10),
-                  ChoiceChip(
-                    label: Text('All ($totalProjects)', style: const TextStyle(fontSize: 12)),
-                    selected: !_connectedOnly,
-                    onSelected: (_) => setState(() => _connectedOnly = false),
-                  ),
-                  const SizedBox(width: 6),
-                  ChoiceChip(
-                    label: Text('Connected only ($liveProjects)', style: const TextStyle(fontSize: 12)),
-                    selected: _connectedOnly,
-                    onSelected: (_) => setState(() => _connectedOnly = true),
-                  ),
-                ],
-              ),
+                    const SizedBox(width: 10),
+                    ChoiceChip(
+                      label: Text('All ($totalProjects)', style: const TextStyle(fontSize: 12)),
+                      selected: !_connectedOnly,
+                      onSelected: (_) => setState(() => _connectedOnly = false),
+                    ),
+                    const SizedBox(width: 6),
+                    ChoiceChip(
+                      label: Text('Connected only ($liveProjects)', style: const TextStyle(fontSize: 12)),
+                      selected: _connectedOnly,
+                      onSelected: (_) => setState(() => _connectedOnly = true),
+                    ),
+                  ],
+                ),
               const SizedBox(height: 14),
               // Project List
               Expanded(
@@ -499,123 +544,150 @@ class _ProjectHubCard extends StatelessWidget {
                   project.humanUnread > 0 ||
                   project.activeSessions > 0) ...[
                 const SizedBox(height: 10),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    Expanded(
-                      child: Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
-                          for (final slug in project.connectedRoleSlugs)
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: AppTheme.emerald.withValues(alpha: 0.12),
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(color: AppTheme.emerald.withValues(alpha: 0.45)),
-                              ),
-                              child: Text(
-                                '@$slug',
-                                style: AppTheme.monoStyle.copyWith(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
-                                  color: AppTheme.emerald,
-                                ),
+                Builder(
+                  builder: (context) {
+                    final chipsWrap = Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final slug in project.connectedRoleSlugs)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: AppTheme.emerald.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: AppTheme.emerald.withValues(alpha: 0.45)),
+                            ),
+                            child: Text(
+                              '@$slug',
+                              style: AppTheme.monoStyle.copyWith(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: AppTheme.emerald,
                               ),
                             ),
-                          if (project.tmuxRunning)
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: AppTheme.cyan.withValues(alpha: 0.1),
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(color: AppTheme.cyan.withValues(alpha: 0.4)),
-                              ),
-                              child: Text(
-                                'tmux · ${project.tmuxActiveWindows}w',
-                                style: AppTheme.monoStyle.copyWith(fontSize: 11, color: AppTheme.cyan),
-                              ),
-                            ),
-                          if (project.humanUnread > 0)
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFEC4899).withValues(alpha: 0.14),
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(color: const Color(0xFFEC4899).withValues(alpha: 0.5)),
-                              ),
-                              child: Text(
-                                '@human (${project.humanUnread} unread)',
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
-                                  color: Color(0xFFF472B6),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                    if (project.activeSessions > 0 || project.tmuxRunning) ...[
-                      const SizedBox(width: 10),
-                      if (isBusy)
-                        const SizedBox(
-                          width: 20,
-                          height: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      else if (project.tmuxRunning) ...[
-                        OutlinedButton.icon(
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: AppTheme.rose,
-                            side: BorderSide(color: AppTheme.rose.withValues(alpha: 0.6)),
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                            minimumSize: Size.zero,
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                           ),
-                          onPressed: () => onDisconnect(true, true),
-                          icon: const Icon(Icons.link_off, size: 14),
-                          label: const Text('Stop & Disconnect', style: TextStyle(fontSize: 11.5)),
-                        ),
-                        PopupMenuButton<String>(
-                          tooltip: 'More disconnect options',
-                          padding: EdgeInsets.zero,
-                          iconSize: 18,
-                          icon: const Icon(Icons.more_vert, color: Colors.white60),
-                          onSelected: (choice) {
-                            if (choice == 'detach_only') {
-                              onDisconnect(false, false);
-                            } else if (choice == 'graceful_stop') {
-                              onDisconnect(true, false);
-                            }
-                          },
-                          itemBuilder: (_) => const [
-                            PopupMenuItem(
-                              value: 'detach_only',
-                              child: Text('Detach sessions only (keep tmux)'),
+                        if (project.tmuxRunning)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: AppTheme.cyan.withValues(alpha: 0.1),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: AppTheme.cyan.withValues(alpha: 0.4)),
                             ),
-                            PopupMenuItem(
-                              value: 'graceful_stop',
-                              child: Text('Graceful stop tmux & Detach'),
+                            child: Text(
+                              'tmux · ${project.tmuxActiveWindows}w',
+                              style: AppTheme.monoStyle.copyWith(fontSize: 11, color: AppTheme.cyan),
+                            ),
+                          ),
+                        if (project.humanUnread > 0)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFEC4899).withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: const Color(0xFFEC4899).withValues(alpha: 0.5)),
+                            ),
+                            child: Text(
+                              '@human (${project.humanUnread} unread)',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFFF472B6),
+                              ),
+                            ),
+                          ),
+                      ],
+                    );
+
+                    final actionWidgets = <Widget>[
+                      if (project.activeSessions > 0 || project.tmuxRunning) ...[
+                        if (isBusy)
+                          const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        else if (project.tmuxRunning) ...[
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: AppTheme.rose,
+                              side: BorderSide(color: AppTheme.rose.withValues(alpha: 0.6)),
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            onPressed: () => onDisconnect(true, true),
+                            icon: const Icon(Icons.link_off, size: 14),
+                            label: const Text('Stop & Disconnect', style: TextStyle(fontSize: 11.5)),
+                          ),
+                          PopupMenuButton<String>(
+                            tooltip: 'More disconnect options',
+                            padding: EdgeInsets.zero,
+                            iconSize: 18,
+                            icon: const Icon(Icons.more_vert, color: Colors.white60),
+                            onSelected: (choice) {
+                              if (choice == 'detach_only') {
+                                onDisconnect(false, false);
+                              } else if (choice == 'graceful_stop') {
+                                onDisconnect(true, false);
+                              }
+                            },
+                            itemBuilder: (_) => const [
+                              PopupMenuItem(
+                                value: 'detach_only',
+                                child: Text('Detach sessions only (keep tmux)'),
+                              ),
+                              PopupMenuItem(
+                                value: 'graceful_stop',
+                                child: Text('Graceful stop tmux & Detach'),
+                              ),
+                            ],
+                          ),
+                        ] else
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: AppTheme.rose,
+                              side: BorderSide(color: AppTheme.rose.withValues(alpha: 0.6)),
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            onPressed: () => onDisconnect(false, false),
+                            icon: const Icon(Icons.link_off, size: 14),
+                            label: const Text('Disconnect', style: TextStyle(fontSize: 11.5)),
+                          ),
+                      ],
+                    ];
+
+                    if (AppLayout.isMobile(context)) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          chipsWrap,
+                          if (actionWidgets.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: actionWidgets,
                             ),
                           ],
-                        ),
-                      ] else
-                        OutlinedButton.icon(
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: AppTheme.rose,
-                            side: BorderSide(color: AppTheme.rose.withValues(alpha: 0.6)),
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                            minimumSize: Size.zero,
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          ),
-                          onPressed: () => onDisconnect(false, false),
-                          icon: const Icon(Icons.link_off, size: 14),
-                          label: const Text('Disconnect', style: TextStyle(fontSize: 11.5)),
-                        ),
-                    ],
-                  ],
+                        ],
+                      );
+                    }
+                    return Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Expanded(child: chipsWrap),
+                        if (actionWidgets.isNotEmpty) ...[
+                          const SizedBox(width: 10),
+                          ...actionWidgets,
+                        ],
+                      ],
+                    );
+                  },
                 ),
               ],
             ],

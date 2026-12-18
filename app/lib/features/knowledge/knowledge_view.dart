@@ -51,7 +51,9 @@ class _KnowledgeViewState extends ConsumerState<KnowledgeView> {
           ],
           actions: [
             SizedBox(
-              width: 210,
+              width: AppLayout.isMobile(context)
+                  ? math.min(210.0, MediaQuery.sizeOf(context).width - 28.0)
+                  : 210.0,
               child: TextField(
                 controller: _searchCtrl,
                 decoration: InputDecoration(
@@ -137,61 +139,109 @@ class _KnowledgeViewState extends ConsumerState<KnowledgeView> {
             error: (e, _) => Center(child: Text('Error: $e')),
             data: (data) {
               final selected = data.nodes.where((n) => n.id == _selectedId).firstOrNull;
+              final isCompact = AppLayout.isCompact(context);
+              final mainPane = data.nodes.isEmpty
+                  ? const Center(child: Text('No knowledge nodes found.', style: TextStyle(color: Colors.white54)))
+                  : (_graphMode
+                      ? _KnowledgeGraphCanvas(
+                          data: data,
+                          selectedId: _selectedId,
+                          onSelect: (id) => setState(() => _selectedId = id),
+                        )
+                      : ListView.separated(
+                          padding: EdgeInsets.all(AppLayout.isMobile(context) ? 12 : 16),
+                          itemCount: data.nodes.length,
+                          separatorBuilder: (_, _) => const SizedBox(height: 8),
+                          itemBuilder: (_, idx) {
+                            final n = data.nodes[idx];
+                            return Card(
+                              color: n.id == _selectedId ? AppTheme.accent.withValues(alpha: 0.18) : AppTheme.card,
+                              child: ListTile(
+                                onTap: () => setState(() => _selectedId = n.id),
+                                title: Row(
+                                  children: [
+                                    StatusBadge(label: n.scope, color: n.scope == 'project' ? const Color(0xFF38BDF8) : const Color(0xFFA855F7)),
+                                    const SizedBox(width: 6),
+                                    StatusBadge(label: n.status, color: AppTheme.knowledgeStatusColor(n.status)),
+                                    const SizedBox(width: 8),
+                                    Expanded(child: Text(n.title, style: const TextStyle(fontWeight: FontWeight.w600))),
+                                  ],
+                                ),
+                                subtitle: Padding(
+                                  padding: const EdgeInsets.only(top: 6),
+                                  child: Text(n.content, maxLines: 2, overflow: TextOverflow.ellipsis),
+                                ),
+                              ),
+                            );
+                          },
+                        ));
+
+              final inspector = selected == null
+                  ? null
+                  : _KnowledgeInspector(
+                      projectId: projectId,
+                      node: selected,
+                      allNodes: data.nodes,
+                      edges: data.edges,
+                      dagLinks: data.dagLinks.where((l) => l.knowledgeNodeId == selected.id).toList(),
+                      onClose: () => setState(() => _selectedId = null),
+                      onEditSupersede: () => _showKnowledgeDialog(context, projectId, roles, existing: selected),
+                      onAddEdge: () => _showEdgeDialog(context, projectId, selected, data.nodes),
+                      onChanged: () => invalidateProjectData(ref),
+                    );
+
+              if (isCompact) {
+                final sheetHeight = math.min(540.0, MediaQuery.sizeOf(context).height * 0.72);
+                return Stack(
+                  children: [
+                    Positioned.fill(child: mainPane),
+                    if (inspector != null) ...[
+                      Positioned.fill(
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => setState(() => _selectedId = null),
+                          child: Container(color: Colors.black.withValues(alpha: 0.45)),
+                        ),
+                      ),
+                      Align(
+                        alignment: Alignment.bottomCenter,
+                        child: Container(
+                          height: sheetHeight,
+                          width: double.infinity,
+                          decoration: const BoxDecoration(
+                            color: AppTheme.surface,
+                            borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+                            border: Border(top: BorderSide(color: AppTheme.borderBright)),
+                          ),
+                          child: Column(
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.only(top: 8, bottom: 2),
+                                child: Container(
+                                  width: 36,
+                                  height: 4,
+                                  decoration: BoxDecoration(
+                                    color: Colors.white24,
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                ),
+                              ),
+                              Expanded(child: inspector),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                );
+              }
+
               return Row(
                 children: [
-                  Expanded(
-                    child: data.nodes.isEmpty
-                        ? const Center(child: Text('No knowledge nodes found.', style: TextStyle(color: Colors.white54)))
-                        : (_graphMode
-                            ? _KnowledgeGraphCanvas(
-                                data: data,
-                                selectedId: _selectedId,
-                                onSelect: (id) => setState(() => _selectedId = id),
-                              )
-                            : ListView.separated(
-                                padding: const EdgeInsets.all(16),
-                                itemCount: data.nodes.length,
-                                separatorBuilder: (_, _) => const SizedBox(height: 8),
-                                itemBuilder: (_, idx) {
-                                  final n = data.nodes[idx];
-                                  return Card(
-                                    color: n.id == _selectedId ? AppTheme.accent.withValues(alpha: 0.18) : AppTheme.card,
-                                    child: ListTile(
-                                      onTap: () => setState(() => _selectedId = n.id),
-                                      title: Row(
-                                        children: [
-                                          StatusBadge(label: n.scope, color: n.scope == 'project' ? const Color(0xFF38BDF8) : const Color(0xFFA855F7)),
-                                          const SizedBox(width: 6),
-                                          StatusBadge(label: n.status, color: AppTheme.knowledgeStatusColor(n.status)),
-                                          const SizedBox(width: 8),
-                                          Expanded(child: Text(n.title, style: const TextStyle(fontWeight: FontWeight.w600))),
-                                        ],
-                                      ),
-                                      subtitle: Padding(
-                                        padding: const EdgeInsets.only(top: 6),
-                                        child: Text(n.content, maxLines: 2, overflow: TextOverflow.ellipsis),
-                                      ),
-                                    ),
-                                  );
-                                },
-                              )),
-                  ),
-                  if (selected != null) ...[
+                  Expanded(child: mainPane),
+                  if (inspector != null) ...[
                     const VerticalDivider(width: 1),
-                    SizedBox(
-                      width: 390,
-                      child: _KnowledgeInspector(
-                        projectId: projectId,
-                        node: selected,
-                        allNodes: data.nodes,
-                        edges: data.edges,
-                        dagLinks: data.dagLinks.where((l) => l.knowledgeNodeId == selected.id).toList(),
-                        onClose: () => setState(() => _selectedId = null),
-                        onEditSupersede: () => _showKnowledgeDialog(context, projectId, roles, existing: selected),
-                        onAddEdge: () => _showEdgeDialog(context, projectId, selected, data.nodes),
-                        onChanged: () => invalidateProjectData(ref),
-                      ),
-                    ),
+                    SizedBox(width: 390, child: inspector),
                   ],
                 ],
               );
@@ -216,8 +266,9 @@ class _KnowledgeViewState extends ConsumerState<KnowledgeView> {
         builder: (ctx, setS) => AlertDialog(
           title: Text(existing == null ? 'Add Knowledge / Memory' : 'Update / Supersede Knowledge'),
           content: SizedBox(
-            width: 460,
-            child: Column(
+            width: AppLayout.dialogWidth(ctx, 460),
+            child: SingleChildScrollView(
+              child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (existing != null)
@@ -270,6 +321,7 @@ class _KnowledgeViewState extends ConsumerState<KnowledgeView> {
                 TextField(controller: tagsCtrl, decoration: const InputDecoration(labelText: 'Tags (comma separated)')),
               ],
             ),
+            ),
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -306,7 +358,7 @@ class _KnowledgeViewState extends ConsumerState<KnowledgeView> {
         builder: (ctx, setS) => AlertDialog(
           title: Text('Connect "${from.title}"'),
           content: SizedBox(
-            width: 420,
+            width: AppLayout.dialogWidth(ctx, 420),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -490,6 +542,7 @@ class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> with Singl
   String? _hoveredNodeId;
   String? _draggingNodeId;
   bool _isPanningCanvas = false;
+  double _lastGestureScale = 1.0;
   bool _userTransformed = false;
   bool? _showAllEdgeLabelsOverride;
   Size _viewportSize = Size.zero;
@@ -511,7 +564,12 @@ class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> with Singl
     return hash;
   }
 
-  static Offset _ambientOffset(String nodeId, double phase01) {
+  double get _currentZoomBoost {
+    final scale = _transformCtrl.value.getMaxScaleOnAxis();
+    return (1.0 / math.max(0.25, scale)).clamp(1.0, 1.5).toDouble();
+  }
+
+  static Offset _ambientOffset(String nodeId, double phase01, {double zoomBoost = 1.0}) {
     final theta = phase01 * math.pi * 2.0;
     final h = _stableNodeHash(nodeId);
     final h2 = _stableNodeHash('$nodeId#y');
@@ -522,27 +580,33 @@ class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> with Singl
     final p4 = (((h2 >> 16) & 0xFFFF) / 65535.0) * math.pi * 2.0;
 
     final fx1 = 2 + (h & 1);
-    final fx2 = fx1 + 1 + ((h >> 2) & 1);
+    final fx2 = 4 + ((h >> 2) & 1);
     final fy1 = 2 + (h2 & 1);
-    final fy2 = fy1 + 1 + ((h2 >> 2) & 1);
+    final fy2 = 4 + ((h2 >> 2) & 1);
 
-    final ax1 = 4.2 + (((h >> 4) & 0xF) / 15.0) * 2.4;
-    final ax2 = 1.8 + (((h >> 8) & 0xF) / 15.0) * 1.4;
-    final ay1 = 4.2 + (((h2 >> 4) & 0xF) / 15.0) * 2.4;
-    final ay2 = 1.8 + (((h2 >> 8) & 0xF) / 15.0) * 1.4;
+    final ax1 = 7.5 + (((h >> 4) & 0xF) / 15.0) * 4.0;
+    final ax2 = 3.0 + (((h >> 8) & 0xF) / 15.0) * 1.8;
+    final ay1 = 7.5 + (((h2 >> 4) & 0xF) / 15.0) * 4.0;
+    final ay2 = 3.0 + (((h2 >> 8) & 0xF) / 15.0) * 1.8;
 
     final dx = math.sin(theta * fx1 + p1) * ax1 + math.cos(theta * fx2 + p2) * ax2;
     final dy = math.cos(theta * fy1 + p3) * ay1 + math.sin(theta * fy2 + p4) * ay2;
-    return Offset(dx, dy);
+    var raw = Offset(dx, dy) * zoomBoost;
+    final dist = raw.distance;
+    if (dist > 22.0) {
+      raw = raw / dist * 22.0;
+    }
+    return raw;
   }
 
-  Map<String, Offset> _liveCentersForPhase(double phase01) {
+  Map<String, Offset> _liveCentersForPhase(double phase01, {double scale = 1.0}) {
+    final zoomBoost = (1.0 / math.max(0.25, scale)).clamp(1.0, 1.5).toDouble();
     final out = <String, Offset>{};
     for (final entry in _layout.baseCenters.entries) {
       final id = entry.key;
       final base = _manualCenters[id] ?? entry.value;
       final pinned = _pinnedAmbient[id];
-      final drift = pinned ?? _ambientOffset(id, phase01);
+      final drift = pinned ?? _ambientOffset(id, phase01, zoomBoost: zoomBoost);
       out[id] = base + drift;
     }
     return out;
@@ -553,7 +617,7 @@ class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> with Singl
     super.initState();
     _floatCtrl = AnimationController(
       vsync: this,
-      duration: const Duration(seconds: 36),
+      duration: const Duration(seconds: 28),
     )..repeat();
     _layout = _computeClusteredLayout(widget.data);
   }
@@ -862,7 +926,7 @@ class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> with Singl
           : math.max(3, math.min(6, math.sqrt(isolatedIds.length).ceil()));
       final isoCols = math.min(isolatedIds.length, maxColsForViewport).clamp(1, 9);
       const stepX = 148.0;
-      const stepY = 86.0;
+      const stepY = 98.0;
       for (var i = 0; i < isolatedIds.length; i++) {
         final id = isolatedIds[i];
         final n = nodeById[id]!;
@@ -978,11 +1042,13 @@ class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> with Singl
     final focusedIds = focusId == null ? null : <String>{focusId, ...?_layout.neighbors[focusId]};
     final isHoverFocus = _hoveredNodeId != null;
 
+    final isMobile = AppLayout.isMobile(context);
+
     return Column(
       children: [
         Container(
           width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 7),
+          padding: EdgeInsets.symmetric(horizontal: isMobile ? 12 : 20, vertical: isMobile ? 6 : 7),
           decoration: const BoxDecoration(
             color: AppTheme.surface,
             border: Border(bottom: BorderSide(color: AppTheme.border)),
@@ -1069,22 +1135,25 @@ class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> with Singl
                           Positioned.fill(
                             child: GestureDetector(
                               behavior: HitTestBehavior.translucent,
-                              onPanStart: (_) {
+                              onScaleStart: (_) {
                                 if (_draggingNodeId == null) {
+                                  _lastGestureScale = 1.0;
                                   setState(() => _isPanningCanvas = true);
                                 }
                               },
-                              onPanUpdate: (details) {
-                                if (_draggingNodeId == null) {
-                                  _panBy(details.delta);
+                              onScaleUpdate: (details) {
+                                if (_draggingNodeId != null) return;
+                                if (details.focalPointDelta != Offset.zero) {
+                                  _panBy(details.focalPointDelta);
+                                }
+                                final deltaScale = details.scale / _lastGestureScale;
+                                _lastGestureScale = details.scale;
+                                if ((deltaScale - 1.0).abs() > 0.001) {
+                                  _zoomAt(deltaScale, details.localFocalPoint);
                                 }
                               },
-                              onPanEnd: (_) {
-                                if (_isPanningCanvas) {
-                                  setState(() => _isPanningCanvas = false);
-                                }
-                              },
-                              onPanCancel: () {
+                              onScaleEnd: (_) {
+                                _lastGestureScale = 1.0;
                                 if (_isPanningCanvas) {
                                   setState(() => _isPanningCanvas = false);
                                 }
@@ -1098,182 +1167,65 @@ class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> with Singl
                               maxWidth: double.infinity,
                               minHeight: 0,
                               maxHeight: double.infinity,
-                              child: ValueListenableBuilder<Matrix4>(
-                                valueListenable: _transformCtrl,
-                                builder: (context, matrix, child) {
+                              child: AnimatedBuilder(
+                                animation: Listenable.merge([_transformCtrl, _floatCtrl]),
+                                builder: (context, _) {
+                                  final matrix = _transformCtrl.value;
+                                  final scale = matrix.getMaxScaleOnAxis();
+                                  final centers = _liveCentersForPhase(_floatCtrl.value, scale: scale);
+                                  final straightEdges = _computeStraightEdges(centers);
+
                                   return Transform(
                                     alignment: Alignment.topLeft,
                                     transform: matrix,
-                                    child: child,
-                                  );
-                                },
-                                child: SizedBox(
-                                  width: _layout.width,
-                                  height: _layout.height,
-                                  child: AnimatedBuilder(
-                                    animation: _floatCtrl,
-                                    builder: (context, _) {
-                                      final phase = _floatCtrl.value;
-                                      final centers = _liveCentersForPhase(phase);
-                                      final straightEdges = _computeStraightEdges(centers);
-
-                                      return Stack(
+                                    child: SizedBox(
+                                      width: _layout.width,
+                                      height: _layout.height,
+                                      child: Stack(
                                         children: [
                                           IgnorePointer(
-                                            child: RepaintBoundary(
-                                              child: CustomPaint(
-                                                size: Size(_layout.width, _layout.height),
-                                                painter: _KnowledgeClusterHaloPainter(
-                                                  halos: _layout.halos,
-                                                  centers: centers,
-                                                  radii: _layout.radii,
-                                                  focusedClusterId: focusId == null ? null : _layout.nodeClusterId[focusId],
-                                                ),
+                                            child: CustomPaint(
+                                              size: Size(_layout.width, _layout.height),
+                                              painter: _KnowledgeClusterHaloPainter(
+                                                halos: _layout.halos,
+                                                centers: centers,
+                                                radii: _layout.radii,
+                                                focusedClusterId: focusId == null ? null : _layout.nodeClusterId[focusId],
                                               ),
                                             ),
                                           ),
                                           IgnorePointer(
-                                            child: RepaintBoundary(
-                                              child: CustomPaint(
-                                                size: Size(_layout.width, _layout.height),
-                                                painter: _KnowledgeEdgePainter(
-                                                  edges: straightEdges,
-                                                  focusedNodeId: focusId,
-                                                  isHoverFocus: isHoverFocus,
-                                                ),
+                                            child: CustomPaint(
+                                              size: Size(_layout.width, _layout.height),
+                                              painter: _KnowledgeEdgePainter(
+                                                edges: straightEdges,
+                                                focusedNodeId: focusId,
+                                                isHoverFocus: isHoverFocus,
                                               ),
                                             ),
                                           ),
                                           IgnorePointer(
-                                            child: RepaintBoundary(
-                                              child: CustomPaint(
-                                                size: Size(_layout.width, _layout.height),
-                                                painter: _KnowledgeEdgeLabelPainter(
-                                                  edges: straightEdges,
-                                                  focusedNodeId: focusId,
-                                                  showAllLabels: _showAllEdgeLabels,
-                                                ),
+                                            child: CustomPaint(
+                                              size: Size(_layout.width, _layout.height),
+                                              painter: _KnowledgeEdgeLabelPainter(
+                                                edges: straightEdges,
+                                                focusedNodeId: focusId,
+                                                showAllLabels: _showAllEdgeLabels,
                                               ),
                                             ),
                                           ),
                                           for (final n in widget.data.nodes)
-                                            Builder(builder: (context) {
-                                              final center = centers[n.id] ?? const Offset(120, 120);
-                                              final radius = _layout.radii[n.id] ?? 11.0;
-                                              final hitSize = _hitSizeForRadius(radius);
-                                              final color = _layout.nodeColors[n.id] ?? AppTheme.cyan;
-                                              final opacity = _nodeOpacity(n, focusedIds, isHoverFocus);
-                                              final highlighted = focusedIds == null || focusedIds.contains(n.id);
-
-                                              return Positioned(
-                                                left: center.dx - _labelW * 0.5,
-                                                top: center.dy - hitSize * 0.5,
-                                                child: AnimatedOpacity(
-                                                  duration: const Duration(milliseconds: 140),
-                                                  curve: Curves.easeOut,
-                                                  opacity: opacity,
-                                                  child: SizedBox(
-                                                    width: _labelW,
-                                                    child: Column(
-                                                      mainAxisSize: MainAxisSize.min,
-                                                      children: [
-                                                        MouseRegion(
-                                                          cursor: _draggingNodeId == n.id ? SystemMouseCursors.grabbing : SystemMouseCursors.grab,
-                                                          onEnter: (_) {
-                                                            if (_draggingNodeId == null && _hoveredNodeId != n.id) {
-                                                              setState(() {
-                                                                _hoveredNodeId = n.id;
-                                                                _pinnedAmbient[n.id] = _ambientOffset(n.id, _floatCtrl.value);
-                                                              });
-                                                            }
-                                                          },
-                                                          onExit: (_) {
-                                                            if (_draggingNodeId == null && _hoveredNodeId == n.id) {
-                                                              setState(() {
-                                                                _hoveredNodeId = null;
-                                                                _pinnedAmbient.remove(n.id);
-                                                              });
-                                                            }
-                                                          },
-                                                          child: GestureDetector(
-                                                            key: ValueKey('kg-node-${n.id}'),
-                                                            behavior: HitTestBehavior.opaque,
-                                                            onTap: () => widget.onSelect(n.id),
-                                                            onPanStart: (_) {
-                                                              setState(() {
-                                                                _draggingNodeId = n.id;
-                                                                _hoveredNodeId = n.id;
-                                                                _pinnedAmbient.putIfAbsent(
-                                                                  n.id,
-                                                                  () => _ambientOffset(n.id, _floatCtrl.value),
-                                                                );
-                                                              });
-                                                            },
-                                                            onPanUpdate: (details) {
-                                                              final scale = math.max(0.1, _transformCtrl.value.getMaxScaleOnAxis());
-                                                              final cur = _manualCenters[n.id] ?? _layout.baseCenters[n.id] ?? Offset.zero;
-                                                              final next = Offset(
-                                                                (cur.dx + details.delta.dx / scale)
-                                                                    .clamp(_labelW * 0.5 + 12.0, math.max(_labelW * 0.5 + 12.0, _layout.width - _labelW * 0.5 - 12.0))
-                                                                    .toDouble(),
-                                                                (cur.dy + details.delta.dy / scale)
-                                                                    .clamp(hitSize * 0.5 + 12.0, math.max(hitSize * 0.5 + 12.0, _layout.height - 60.0))
-                                                                    .toDouble(),
-                                                              );
-                                                              setState(() {
-                                                                _manualCenters[n.id] = next;
-                                                              });
-                                                            },
-                                                            onPanEnd: (_) {
-                                                              setState(() {
-                                                                _draggingNodeId = null;
-                                                                _pinnedAmbient.remove(n.id);
-                                                              });
-                                                            },
-                                                            onPanCancel: () {
-                                                              setState(() {
-                                                                _draggingNodeId = null;
-                                                                _pinnedAmbient.remove(n.id);
-                                                              });
-                                                            },
-                                                            child: _KnowledgeCircleNode(
-                                                              node: n,
-                                                              radius: radius,
-                                                              hitSize: hitSize,
-                                                              clusterColor: color,
-                                                              selected: n.id == widget.selectedId,
-                                                              hovered: _hoveredNodeId == n.id || _draggingNodeId == n.id,
-                                                            ),
-                                                          ),
-                                                        ),
-                                                        const SizedBox(height: 2),
-                                                        IgnorePointer(
-                                                          child: Text(
-                                                            n.title,
-                                                            maxLines: 2,
-                                                            overflow: TextOverflow.ellipsis,
-                                                            textAlign: TextAlign.center,
-                                                            style: TextStyle(
-                                                              fontSize: 11.0,
-                                                              height: 1.2,
-                                                              fontWeight: (n.id == widget.selectedId || _hoveredNodeId == n.id)
-                                                                  ? FontWeight.w700
-                                                                  : FontWeight.w500,
-                                                              color: highlighted ? Colors.white.withValues(alpha: 0.92) : Colors.white54,
-                                                            ),
-                                                          ),
-                                                        ),
-                                                      ],
-                                                    ),
-                                                  ),
-                                                ),
-                                              );
-                                            }),
+                                            _buildNodePositioned(
+                                              n: n,
+                                              center: centers[n.id] ?? const Offset(120, 120),
+                                              focusedIds: focusedIds,
+                                              isHoverFocus: isHoverFocus,
+                                            ),
                                         ],
-                                      );
-                                    },
-                                  ),
-                                ),
+                                      ),
+                                    ),
+                                  );
+                                },
                               ),
                             ),
                           ),
@@ -1355,6 +1307,132 @@ class _KnowledgeGraphCanvasState extends State<_KnowledgeGraphCanvas> with Singl
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildNodePositioned({
+    required KnowledgeNode n,
+    required Offset center,
+    required Set<String>? focusedIds,
+    required bool isHoverFocus,
+  }) {
+    final radius = _layout.radii[n.id] ?? 11.0;
+    final hitSize = _hitSizeForRadius(radius);
+    final color = _layout.nodeColors[n.id] ?? AppTheme.cyan;
+    final opacity = _nodeOpacity(n, focusedIds, isHoverFocus);
+    final highlighted = focusedIds == null || focusedIds.contains(n.id);
+
+    return Positioned(
+      key: ValueKey('kg-pos-${n.id}'),
+      left: center.dx - _labelW * 0.5,
+      top: center.dy - hitSize * 0.5,
+      child: AnimatedOpacity(
+        duration: const Duration(milliseconds: 140),
+        curve: Curves.easeOut,
+        opacity: opacity,
+        child: SizedBox(
+          width: _labelW,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              MouseRegion(
+                cursor: _draggingNodeId == n.id ? SystemMouseCursors.grabbing : SystemMouseCursors.grab,
+                onEnter: (_) {
+                  if (_draggingNodeId == null && _hoveredNodeId != n.id) {
+                    setState(() {
+                      _hoveredNodeId = n.id;
+                      _pinnedAmbient[n.id] = _ambientOffset(
+                        n.id,
+                        _floatCtrl.value,
+                        zoomBoost: _currentZoomBoost,
+                      );
+                    });
+                  }
+                },
+                onExit: (_) {
+                  if (_draggingNodeId == null && _hoveredNodeId == n.id) {
+                    setState(() {
+                      _hoveredNodeId = null;
+                      _pinnedAmbient.remove(n.id);
+                    });
+                  }
+                },
+                child: GestureDetector(
+                  key: ValueKey('kg-node-${n.id}'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => widget.onSelect(n.id),
+                  onPanStart: (_) {
+                    setState(() {
+                      _draggingNodeId = n.id;
+                      _hoveredNodeId = n.id;
+                      _pinnedAmbient.putIfAbsent(
+                        n.id,
+                        () => _ambientOffset(
+                          n.id,
+                          _floatCtrl.value,
+                          zoomBoost: _currentZoomBoost,
+                        ),
+                      );
+                    });
+                  },
+                  onPanUpdate: (details) {
+                    final scale = math.max(0.1, _transformCtrl.value.getMaxScaleOnAxis());
+                    final cur = _manualCenters[n.id] ?? _layout.baseCenters[n.id] ?? Offset.zero;
+                    final next = Offset(
+                      (cur.dx + details.delta.dx / scale)
+                          .clamp(_labelW * 0.5 + 12.0, math.max(_labelW * 0.5 + 12.0, _layout.width - _labelW * 0.5 - 12.0))
+                          .toDouble(),
+                      (cur.dy + details.delta.dy / scale)
+                          .clamp(hitSize * 0.5 + 12.0, math.max(hitSize * 0.5 + 12.0, _layout.height - 60.0))
+                          .toDouble(),
+                    );
+                    setState(() {
+                      _manualCenters[n.id] = next;
+                    });
+                  },
+                  onPanEnd: (_) {
+                    setState(() {
+                      _draggingNodeId = null;
+                      _pinnedAmbient.remove(n.id);
+                    });
+                  },
+                  onPanCancel: () {
+                    setState(() {
+                      _draggingNodeId = null;
+                      _pinnedAmbient.remove(n.id);
+                    });
+                  },
+                  child: _KnowledgeCircleNode(
+                    node: n,
+                    radius: radius,
+                    hitSize: hitSize,
+                    clusterColor: color,
+                    selected: n.id == widget.selectedId,
+                    hovered: _hoveredNodeId == n.id || _draggingNodeId == n.id,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 2),
+              IgnorePointer(
+                child: Text(
+                  n.title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 11.0,
+                    height: 1.2,
+                    fontWeight: (n.id == widget.selectedId || _hoveredNodeId == n.id)
+                        ? FontWeight.w700
+                        : FontWeight.w500,
+                    color: highlighted ? Colors.white.withValues(alpha: 0.92) : Colors.white54,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 

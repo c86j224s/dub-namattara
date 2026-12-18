@@ -1,6 +1,18 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
+class AppLayout {
+  static const double mobileBreakpoint = 760;
+  static const double compactBreakpoint = 960;
+
+  static bool isMobile(BuildContext context) => MediaQuery.sizeOf(context).width < mobileBreakpoint;
+
+  static bool isCompact(BuildContext context) => MediaQuery.sizeOf(context).width < compactBreakpoint;
+
+  static double dialogWidth(BuildContext context, double maxWidth) =>
+      math.min(maxWidth, math.max(260.0, MediaQuery.sizeOf(context).width - 40.0));
+}
+
 class AppTheme {
   // Obsidian & Celestial Gold palette
   static const bg = Color(0xFF07090F);
@@ -574,9 +586,10 @@ class ViewHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final mobile = AppLayout.isMobile(context);
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(20, 14, 20, 14),
+      padding: mobile ? const EdgeInsets.fromLTRB(14, 10, 14, 10) : const EdgeInsets.fromLTRB(20, 14, 20, 14),
       decoration: const BoxDecoration(
         color: AppTheme.surface,
         border: Border(bottom: BorderSide(color: AppTheme.border)),
@@ -584,37 +597,37 @@ class ViewHeader extends StatelessWidget {
       child: Wrap(
         alignment: WrapAlignment.spaceBetween,
         crossAxisAlignment: WrapCrossAlignment.center,
-        spacing: 16,
-        runSpacing: 10,
+        spacing: mobile ? 10 : 16,
+        runSpacing: mobile ? 8 : 10,
         children: [
           Row(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               Container(
-                width: 38,
-                height: 38,
+                width: mobile ? 32 : 38,
+                height: mobile ? 32 : 38,
                 decoration: BoxDecoration(
                   color: iconColor.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(11),
+                  borderRadius: BorderRadius.circular(mobile ? 9 : 11),
                   border: Border.all(color: iconColor.withValues(alpha: 0.4)),
                 ),
-                child: Icon(icon, size: 19, color: iconColor),
+                child: Icon(icon, size: mobile ? 16 : 19, color: iconColor),
               ),
-              const SizedBox(width: 12),
+              SizedBox(width: mobile ? 10 : 12),
               Flexible(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Wrap(
-                      spacing: 10,
+                      spacing: mobile ? 6 : 10,
                       runSpacing: 6,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         Text(
                           title,
-                          style: const TextStyle(
-                            fontSize: 18,
+                          style: TextStyle(
+                            fontSize: mobile ? 15.5 : 18,
                             fontWeight: FontWeight.w700,
                             letterSpacing: -0.2,
                           ),
@@ -625,9 +638,9 @@ class ViewHeader extends StatelessWidget {
                     const SizedBox(height: 2),
                     Text(
                       subtitle,
-                      maxLines: 1,
+                      maxLines: mobile ? 2 : 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 12, color: Colors.white54),
+                      style: TextStyle(fontSize: mobile ? 11.5 : 12, color: Colors.white54),
                     ),
                   ],
                 ),

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -205,11 +207,12 @@ class _RolesViewState extends ConsumerState<RolesView> {
                   ),
                 );
               }
+              final isMobile = AppLayout.isMobile(context);
               return GridView.builder(
-                padding: const EdgeInsets.all(20),
-                gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                padding: EdgeInsets.all(isMobile ? 12 : 20),
+                gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
                   maxCrossAxisExtent: 440,
-                  mainAxisExtent: 424,
+                  mainAxisExtent: isMobile ? 468 : 424,
                   crossAxisSpacing: 16,
                   mainAxisSpacing: 16,
                 ),
@@ -341,11 +344,16 @@ class _RolesViewState extends ConsumerState<RolesView> {
             children: [
               RoleAvatar(slug: roleSlug, size: 28),
               const SizedBox(width: 10),
-              Text('Connect Agent to @$roleSlug'),
+              Flexible(
+                child: Text(
+                  'Connect Agent to @$roleSlug',
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
             ],
           ),
           content: SizedBox(
-            width: 580,
+            width: AppLayout.dialogWidth(ctx, 580),
             height: 270,
             child: Column(
               children: [
@@ -486,7 +494,7 @@ class _RoleCard extends StatelessWidget {
       builder: (ctx) => AlertDialog(
         title: Text('Model for @${role.slug}'),
         content: SizedBox(
-          width: 360,
+          width: AppLayout.dialogWidth(ctx, 360),
           child: TextField(
             controller: ctrl,
             autofocus: true,
@@ -1134,9 +1142,10 @@ class _TmuxFleetBar extends StatelessWidget {
     final sessName = status?.sessionName.isNotEmpty == true ? status!.sessionName : 'dub-$projectSlug';
     final sessRunning = status?.sessionRunning ?? false;
 
+    final isMobile = AppLayout.isMobile(context);
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+      padding: EdgeInsets.symmetric(horizontal: isMobile ? 12 : 20, vertical: isMobile ? 8 : 10),
       decoration: const BoxDecoration(
         color: AppTheme.surface,
         border: Border(bottom: BorderSide(color: AppTheme.border)),
@@ -1160,12 +1169,19 @@ class _TmuxFleetBar extends StatelessWidget {
               children: [
                 Icon(Icons.terminal, size: 14, color: sessRunning ? AppTheme.emerald : Colors.white60),
                 const SizedBox(width: 6),
-                Text(
-                  'tmux: $sessName',
-                  style: AppTheme.monoStyle.copyWith(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: sessRunning ? AppTheme.emerald : Colors.white70,
+                Flexible(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: isMobile ? 190 : 320),
+                    child: Text(
+                      'tmux: $sessName',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTheme.monoStyle.copyWith(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: sessRunning ? AppTheme.emerald : Colors.white70,
+                      ),
+                    ),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -1295,8 +1311,8 @@ class _TmuxLogsDialogState extends ConsumerState<_TmuxLogsDialog> {
         ],
       ),
       content: SizedBox(
-        width: 720,
-        height: 440,
+        width: AppLayout.dialogWidth(context, 720),
+        height: math.min(440.0, MediaQuery.sizeOf(context).height * 0.7),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1512,7 +1528,7 @@ class _RoleEditorDialogState extends State<_RoleEditorDialog> {
     return AlertDialog(
       title: Text(widget.existing == null ? 'Create Role' : 'Edit Role @${widget.existing!.slug}'),
       content: SizedBox(
-        width: 520,
+        width: AppLayout.dialogWidth(context, 520),
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1957,7 +1973,7 @@ class _PathBrowserDialogState extends ConsumerState<_PathBrowserDialog> {
         ],
       ),
       content: SizedBox(
-        width: 700,
+        width: AppLayout.dialogWidth(context, 700),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,

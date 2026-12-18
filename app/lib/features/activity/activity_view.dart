@@ -36,6 +36,8 @@ class ActivityView extends ConsumerWidget {
     final eventsList = activityAsync.asData?.value ?? const [];
     final crossCount = eventsList.where((e) => e.crossDomain).length;
 
+    final isMobile = AppLayout.isMobile(context);
+
     return Column(
       children: [
         ViewHeader(
@@ -83,7 +85,7 @@ class ActivityView extends ConsumerWidget {
                 );
               }
               return ListView.builder(
-                padding: const EdgeInsets.all(20),
+                padding: EdgeInsets.all(isMobile ? 12 : 20),
                 itemCount: events.length,
                 itemBuilder: (context, idx) {
                   final ev = events[idx];
@@ -101,7 +103,7 @@ class ActivityView extends ConsumerWidget {
                       children: [
                         // Timeline rail & glowing node dot
                         SizedBox(
-                          width: 32,
+                          width: isMobile ? 22 : 32,
                           child: Column(
                             children: [
                               Expanded(

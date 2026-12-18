@@ -234,58 +234,106 @@ class _DagViewState extends ConsumerState<DagView> {
                   doneGoalTaskIds.isNotEmpty &&
                   kanbanNodes.where((n) => n.kind != 'goal').isEmpty;
 
+              final isCompact = AppLayout.isCompact(context);
+              final boardArea = data.nodes.isEmpty
+                  ? const Center(child: Text('No goals or tasks yet. Create one to start your DAG.', style: TextStyle(color: Colors.white54)))
+                  : (_graphMode
+                      ? _DagSwimlanesView(
+                          lanes: lanes,
+                          selectedId: _selectedNodeId,
+                          isGoalCollapsed: _isGoalCollapsed,
+                          onToggleGoal: (goal) {
+                            setState(() {
+                              _collapsedOverrides[goal.id] = !_isGoalCollapsed(goal);
+                            });
+                          },
+                          onSelect: (id) => setState(() => _selectedNodeId = id),
+                        )
+                      : (allKanbanHiddenByFilter
+                          ? EmptyStatePanel(
+                              icon: Icons.check_circle_outline,
+                              title: 'All tasks belong to completed goals.',
+                              subtitle: '${doneGoalTaskIds.length} task(s) hidden by the Hide Done Goals filter.',
+                              action: OutlinedButton.icon(
+                                onPressed: () => setState(() => _hideDoneGoalsInKanban = false),
+                                icon: const Icon(Icons.visibility_outlined, size: 16),
+                                label: const Text('Show Completed Goals'),
+                              ),
+                            )
+                          : _DagKanbanBoard(
+                              nodes: kanbanNodes,
+                              taskGoalTitles: taskGoalTitles,
+                              selectedId: _selectedNodeId,
+                              onSelect: (id) => setState(() => _selectedNodeId = id),
+                            )));
+
+              final drawerPanel = selected == null
+                  ? null
+                  : _DagDetailDrawer(
+                      projectId: projectId,
+                      node: selected,
+                      edges: data.edges,
+                      allNodes: data.nodes,
+                      roles: roles,
+                      workLogCtrl: _workLogCtrl,
+                      workLogKind: _workLogKind,
+                      onWorkLogKindChanged: (v) => setState(() => _workLogKind = v),
+                      onClose: () => setState(() => _selectedNodeId = null),
+                      onChanged: () => invalidateProjectData(ref),
+                    );
+
+              if (isCompact) {
+                final sheetHeight = math.min(540.0, MediaQuery.sizeOf(context).height * 0.72);
+                return Stack(
+                  children: [
+                    Positioned.fill(child: boardArea),
+                    if (drawerPanel != null) ...[
+                      Positioned.fill(
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => setState(() => _selectedNodeId = null),
+                          child: Container(color: Colors.black.withValues(alpha: 0.45)),
+                        ),
+                      ),
+                      Align(
+                        alignment: Alignment.bottomCenter,
+                        child: Container(
+                          height: sheetHeight,
+                          width: double.infinity,
+                          decoration: const BoxDecoration(
+                            color: AppTheme.surface,
+                            borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+                            border: Border(top: BorderSide(color: AppTheme.borderBright)),
+                          ),
+                          child: Column(
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.only(top: 8, bottom: 2),
+                                child: Container(
+                                  width: 36,
+                                  height: 4,
+                                  decoration: BoxDecoration(
+                                    color: Colors.white24,
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                ),
+                              ),
+                              Expanded(child: drawerPanel),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                );
+              }
+
               return Row(
                 children: [
-                  Expanded(
-                    child: data.nodes.isEmpty
-                        ? const Center(child: Text('No goals or tasks yet. Create one to start your DAG.', style: TextStyle(color: Colors.white54)))
-                        : (_graphMode
-                            ? _DagSwimlanesView(
-                                lanes: lanes,
-                                selectedId: _selectedNodeId,
-                                isGoalCollapsed: _isGoalCollapsed,
-                                onToggleGoal: (goal) {
-                                  setState(() {
-                                    _collapsedOverrides[goal.id] = !_isGoalCollapsed(goal);
-                                  });
-                                },
-                                onSelect: (id) => setState(() => _selectedNodeId = id),
-                              )
-                            : (allKanbanHiddenByFilter
-                                ? EmptyStatePanel(
-                                    icon: Icons.check_circle_outline,
-                                    title: 'All tasks belong to completed goals.',
-                                    subtitle: '${doneGoalTaskIds.length} task(s) hidden by the Hide Done Goals filter.',
-                                    action: OutlinedButton.icon(
-                                      onPressed: () => setState(() => _hideDoneGoalsInKanban = false),
-                                      icon: const Icon(Icons.visibility_outlined, size: 16),
-                                      label: const Text('Show Completed Goals'),
-                                    ),
-                                  )
-                                : _DagKanbanBoard(
-                                    nodes: kanbanNodes,
-                                    taskGoalTitles: taskGoalTitles,
-                                    selectedId: _selectedNodeId,
-                                    onSelect: (id) => setState(() => _selectedNodeId = id),
-                                  ))),
-                  ),
-                  if (selected != null) ...[
+                  Expanded(child: boardArea),
+                  if (drawerPanel != null) ...[
                     const VerticalDivider(width: 1),
-                    SizedBox(
-                      width: 370,
-                      child: _DagDetailDrawer(
-                        projectId: projectId,
-                        node: selected,
-                        edges: data.edges,
-                        allNodes: data.nodes,
-                        roles: roles,
-                        workLogCtrl: _workLogCtrl,
-                        workLogKind: _workLogKind,
-                        onWorkLogKindChanged: (v) => setState(() => _workLogKind = v),
-                        onClose: () => setState(() => _selectedNodeId = null),
-                        onChanged: () => invalidateProjectData(ref),
-                      ),
-                    ),
+                    SizedBox(width: 370, child: drawerPanel),
                   ],
                 ],
               );
@@ -320,7 +368,7 @@ class _DagViewState extends ConsumerState<DagView> {
         builder: (ctx, setS) => AlertDialog(
           title: Text(existing == null ? 'New Goal / Task' : 'Edit Node'),
           content: SizedBox(
-            width: 440,
+            width: AppLayout.dialogWidth(ctx, 440),
             child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -432,7 +480,7 @@ class _DagViewState extends ConsumerState<DagView> {
         builder: (ctx, setS) => AlertDialog(
           title: const Text('Add DAG Edge'),
           content: SizedBox(
-            width: 440,
+            width: AppLayout.dialogWidth(ctx, 440),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -642,66 +690,138 @@ class _DagSwimlanesView extends StatelessWidget {
                       bottom: collapsed ? const Radius.circular(12) : Radius.zero,
                     ),
                   ),
-                  child: Row(
-                    children: [
-                      if (goal != null)
-                        IconButton(
-                          tooltip: collapsed ? 'Expand goal' : 'Collapse goal',
-                          visualDensity: VisualDensity.compact,
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                          icon: Icon(collapsed ? Icons.chevron_right : Icons.expand_more, size: 20),
-                          onPressed: () => onToggleGoal(goal),
-                        )
-                      else
-                        const Padding(
-                          padding: EdgeInsets.only(right: 8),
-                          child: Icon(Icons.layers_outlined, size: 18, color: Colors.white60),
-                        ),
-                      if (goal != null) ...[
-                        const SizedBox(width: 4),
-                        const StatusBadge(label: 'GOAL', color: AppTheme.accent),
-                        const SizedBox(width: 8),
-                        StatusBadge(label: goal.status, color: AppTheme.dagStatusColor(goal.status)),
-                        const SizedBox(width: 10),
-                      ],
-                      Expanded(
-                        child: Text(
-                          goal?.title ?? 'Standalone Tasks',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w700,
-                            fontSize: 14,
-                            color: goal?.status == 'done' ? Colors.white70 : Colors.white,
-                          ),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      if (goal != null && goal.ownerRoleSlug.isNotEmpty) ...[
-                        const SizedBox(width: 8),
-                        Text('@${goal.ownerRoleSlug}', style: const TextStyle(fontSize: 12, color: Colors.white54)),
-                      ],
-                      if (totalCount > 0) ...[
-                        const SizedBox(width: 12),
-                        SizedBox(
-                          width: 72,
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(999),
-                            child: LinearProgressIndicator(
-                              value: doneCount / totalCount,
-                              minHeight: 6,
-                              backgroundColor: AppTheme.border,
-                              color: const Color(0xFF10B981),
+                  child: AppLayout.isMobile(context)
+                      ? Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                if (goal != null)
+                                  IconButton(
+                                    tooltip: collapsed ? 'Expand goal' : 'Collapse goal',
+                                    visualDensity: VisualDensity.compact,
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                    icon: Icon(collapsed ? Icons.chevron_right : Icons.expand_more, size: 20),
+                                    onPressed: () => onToggleGoal(goal),
+                                  )
+                                else
+                                  const Padding(
+                                    padding: EdgeInsets.only(right: 8),
+                                    child: Icon(Icons.layers_outlined, size: 18, color: Colors.white60),
+                                  ),
+                                Expanded(
+                                  child: Text(
+                                    goal?.title ?? 'Standalone Tasks',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 14,
+                                      color: goal?.status == 'done' ? Colors.white70 : Colors.white,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                if (totalCount > 0) ...[
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    '$doneCount/$totalCount',
+                                    style: const TextStyle(fontSize: 11, color: Colors.white60, fontWeight: FontWeight.w600),
+                                  ),
+                                ],
+                              ],
                             ),
-                          ),
+                            if (goal != null || totalCount > 0) ...[
+                              const SizedBox(height: 6),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 6,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  if (goal != null) ...[
+                                    const StatusBadge(label: 'GOAL', color: AppTheme.accent),
+                                    StatusBadge(label: goal.status, color: AppTheme.dagStatusColor(goal.status)),
+                                    if (goal.ownerRoleSlug.isNotEmpty)
+                                      Text('@${goal.ownerRoleSlug}', style: const TextStyle(fontSize: 12, color: Colors.white54)),
+                                  ],
+                                  if (totalCount > 0)
+                                    SizedBox(
+                                      width: 72,
+                                      child: ClipRRect(
+                                        borderRadius: BorderRadius.circular(999),
+                                        child: LinearProgressIndicator(
+                                          value: doneCount / totalCount,
+                                          minHeight: 6,
+                                          backgroundColor: AppTheme.border,
+                                          color: const Color(0xFF10B981),
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ],
+                        )
+                      : Row(
+                          children: [
+                            if (goal != null)
+                              IconButton(
+                                tooltip: collapsed ? 'Expand goal' : 'Collapse goal',
+                                visualDensity: VisualDensity.compact,
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                icon: Icon(collapsed ? Icons.chevron_right : Icons.expand_more, size: 20),
+                                onPressed: () => onToggleGoal(goal),
+                              )
+                            else
+                              const Padding(
+                                padding: EdgeInsets.only(right: 8),
+                                child: Icon(Icons.layers_outlined, size: 18, color: Colors.white60),
+                              ),
+                            if (goal != null) ...[
+                              const SizedBox(width: 4),
+                              const StatusBadge(label: 'GOAL', color: AppTheme.accent),
+                              const SizedBox(width: 8),
+                              StatusBadge(label: goal.status, color: AppTheme.dagStatusColor(goal.status)),
+                              const SizedBox(width: 10),
+                            ],
+                            Expanded(
+                              child: Text(
+                                goal?.title ?? 'Standalone Tasks',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 14,
+                                  color: goal?.status == 'done' ? Colors.white70 : Colors.white,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            if (goal != null && goal.ownerRoleSlug.isNotEmpty) ...[
+                              const SizedBox(width: 8),
+                              Text('@${goal.ownerRoleSlug}', style: const TextStyle(fontSize: 12, color: Colors.white54)),
+                            ],
+                            if (totalCount > 0) ...[
+                              const SizedBox(width: 12),
+                              SizedBox(
+                                width: 72,
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(999),
+                                  child: LinearProgressIndicator(
+                                    value: doneCount / totalCount,
+                                    minHeight: 6,
+                                    backgroundColor: AppTheme.border,
+                                    color: const Color(0xFF10B981),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                '$doneCount/$totalCount done',
+                                style: const TextStyle(fontSize: 11, color: Colors.white60, fontWeight: FontWeight.w600),
+                              ),
+                            ],
+                          ],
                         ),
-                        const SizedBox(width: 8),
-                        Text(
-                          '$doneCount/$totalCount done',
-                          style: const TextStyle(fontSize: 11, color: Colors.white60, fontWeight: FontWeight.w600),
-                        ),
-                      ],
-                    ],
-                  ),
                 ),
               ),
               if (!collapsed) ...[
@@ -742,15 +862,18 @@ class _DagSwimlanesView extends StatelessWidget {
                                 children: [
                                   Row(
                                     children: [
-                                      Icon(Icons.grid_view_rounded, size: 13, color: Colors.white38),
+                                      const Icon(Icons.grid_view_rounded, size: 13, color: Colors.white38),
                                       const SizedBox(width: 6),
-                                      Text(
-                                        'PARALLEL / INDEPENDENT TASKS (${unlinkedTasks.length})',
-                                        style: const TextStyle(
-                                          fontSize: 10.5,
-                                          fontWeight: FontWeight.w700,
-                                          letterSpacing: 0.6,
-                                          color: Colors.white54,
+                                      Expanded(
+                                        child: Text(
+                                          'PARALLEL / INDEPENDENT TASKS (${unlinkedTasks.length})',
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w700,
+                                            letterSpacing: 0.6,
+                                            color: Colors.white54,
+                                          ),
                                         ),
                                       ),
                                     ],
@@ -877,7 +1000,13 @@ class _DagLegendItem extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 6),
-        Text(detail, style: const TextStyle(fontSize: 11, color: Colors.white60)),
+        Flexible(
+          child: Text(
+            detail,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 11, color: Colors.white60),
+          ),
+        ),
       ],
     );
   }
@@ -2222,8 +2351,9 @@ class _DagKanbanBoardState extends State<_DagKanbanBoard> {
                 builder: (context) {
                   final colColor = AppTheme.dagStatusColor(col);
                   final colNodes = widget.nodes.where((x) => x.kind != 'goal' && x.status == col).toList();
+                  final colW = math.min(266.0, math.max(220.0, MediaQuery.sizeOf(context).width - 44.0));
                   return Container(
-                    width: 266,
+                    width: colW,
                     margin: const EdgeInsets.only(right: 12),
                     decoration: BoxDecoration(
                       color: AppTheme.surfaceElevated,
@@ -2362,93 +2492,103 @@ class _DagDetailDrawer extends ConsumerWidget {
             ],
           ),
           const SizedBox(height: 8),
-          if (node.description.isNotEmpty) Text(node.description, style: const TextStyle(fontSize: 13, color: Colors.white70)),
-          const SizedBox(height: 12),
-          DropdownButtonFormField<String>(
-            initialValue: node.status,
-            decoration: const InputDecoration(labelText: 'Status'),
-            items: const [
-              DropdownMenuItem(value: 'todo', child: Text('todo')),
-              DropdownMenuItem(value: 'ready', child: Text('ready')),
-              DropdownMenuItem(value: 'in_progress', child: Text('in_progress')),
-              DropdownMenuItem(value: 'blocked', child: Text('blocked')),
-              DropdownMenuItem(value: 'done', child: Text('done')),
-              DropdownMenuItem(value: 'cancelled', child: Text('cancelled')),
-            ],
-            onChanged: (v) async {
-              if (v == null || v == node.status) return;
-              await ref.read(apiClientProvider).upsertDAGNode(
-                    projectId,
-                    nodeId: node.id,
-                    kind: node.kind,
-                    title: node.title,
-                    description: node.description,
-                    status: v,
-                  );
-              onChanged();
-            },
-          ),
-          const SizedBox(height: 12),
-          if (relatedEdges.isNotEmpty) ...[
-            const Text('Edges', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12, color: Colors.white60)),
-            const SizedBox(height: 4),
-            for (final e in relatedEdges)
-              Builder(builder: (context) {
-                final style = _dagEdgeStyle(e.relation);
-                return Row(
-                  children: [
-                    StatusBadge(label: style.label, color: style.color),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        e.fromNodeId == node.id ? '-> ${titleOf(e.toNodeId)}' : '<- ${titleOf(e.fromNodeId)}',
-                        style: const TextStyle(fontSize: 12),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.delete_outline, size: 15),
-                      onPressed: () async {
-                        await ref.read(apiClientProvider).removeDAGEdge(projectId, e.id);
-                        onChanged();
-                      },
-                    ),
-                  ],
-                );
-              }),
-            const Divider(height: 16),
-          ],
-          const Text('Work Logs', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-          const SizedBox(height: 8),
           Expanded(
-            child: ref.watch(workLogsProvider((projectId: projectId, nodeId: node.id))).when(
-                  loading: () => const Center(child: CircularProgressIndicator(strokeWidth: 2)),
-                  error: (e, _) => Text('Error: $e', style: const TextStyle(fontSize: 12, color: Colors.white54)),
-                  data: (logs) {
-                    if (logs.isEmpty) {
-                      return const Text('No work logs yet.', style: TextStyle(fontSize: 12, color: Colors.white38));
-                    }
-                    return ListView.separated(
-                      itemCount: logs.length,
-                      separatorBuilder: (_, _) => const SizedBox(height: 6),
-                      itemBuilder: (_, idx) {
-                        final l = logs[idx];
-                        return Container(
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(color: AppTheme.card, borderRadius: BorderRadius.circular(8)),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text('${l.kind} · @${l.roleSlug.isEmpty ? "human" : l.roleSlug}', style: const TextStyle(fontSize: 11, color: Colors.white54)),
-                              const SizedBox(height: 4),
-                              Text(l.content, style: const TextStyle(fontSize: 12)),
-                            ],
-                          ),
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (node.description.isNotEmpty) ...[
+                    Text(node.description, style: const TextStyle(fontSize: 13, color: Colors.white70)),
+                    const SizedBox(height: 12),
+                  ],
+                  DropdownButtonFormField<String>(
+                    initialValue: node.status,
+                    decoration: const InputDecoration(labelText: 'Status'),
+                    items: const [
+                      DropdownMenuItem(value: 'todo', child: Text('todo')),
+                      DropdownMenuItem(value: 'ready', child: Text('ready')),
+                      DropdownMenuItem(value: 'in_progress', child: Text('in_progress')),
+                      DropdownMenuItem(value: 'blocked', child: Text('blocked')),
+                      DropdownMenuItem(value: 'done', child: Text('done')),
+                      DropdownMenuItem(value: 'cancelled', child: Text('cancelled')),
+                    ],
+                    onChanged: (v) async {
+                      if (v == null || v == node.status) return;
+                      await ref.read(apiClientProvider).upsertDAGNode(
+                            projectId,
+                            nodeId: node.id,
+                            kind: node.kind,
+                            title: node.title,
+                            description: node.description,
+                            status: v,
+                          );
+                      onChanged();
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  if (relatedEdges.isNotEmpty) ...[
+                    const Text('Edges', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12, color: Colors.white60)),
+                    const SizedBox(height: 4),
+                    for (final e in relatedEdges)
+                      Builder(builder: (context) {
+                        final style = _dagEdgeStyle(e.relation);
+                        return Row(
+                          children: [
+                            StatusBadge(label: style.label, color: style.color),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                e.fromNodeId == node.id ? '-> ${titleOf(e.toNodeId)}' : '<- ${titleOf(e.fromNodeId)}',
+                                style: const TextStyle(fontSize: 12),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.delete_outline, size: 15),
+                              onPressed: () async {
+                                await ref.read(apiClientProvider).removeDAGEdge(projectId, e.id);
+                                onChanged();
+                              },
+                            ),
+                          ],
                         );
-                      },
-                    );
-                  },
-                ),
+                      }),
+                    const Divider(height: 16),
+                  ],
+                  const Text('Work Logs', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                  const SizedBox(height: 8),
+                  ref.watch(workLogsProvider((projectId: projectId, nodeId: node.id))).when(
+                        loading: () => const Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                        error: (e, _) => Text('Error: $e', style: const TextStyle(fontSize: 12, color: Colors.white54)),
+                        data: (logs) {
+                          if (logs.isEmpty) {
+                            return const Text('No work logs yet.', style: TextStyle(fontSize: 12, color: Colors.white38));
+                          }
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              for (var idx = 0; idx < logs.length; idx++) ...[
+                                if (idx > 0) const SizedBox(height: 6),
+                                Container(
+                                  padding: const EdgeInsets.all(8),
+                                  decoration: BoxDecoration(color: AppTheme.card, borderRadius: BorderRadius.circular(8)),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text('${logs[idx].kind} · @${logs[idx].roleSlug.isEmpty ? "human" : logs[idx].roleSlug}', style: const TextStyle(fontSize: 11, color: Colors.white54)),
+                                      const SizedBox(height: 4),
+                                      Text(logs[idx].content, style: const TextStyle(fontSize: 12)),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ],
+                          );
+                        },
+                      ),
+                ],
+              ),
+            ),
           ),
           const SizedBox(height: 8),
           Row(
