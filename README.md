@@ -13,18 +13,29 @@
 
 ## 빠른 시작
 
-### 한 번에 빌드·실행 (권장)
+### 한 번에 빌드·실행 (개발/포그라운드)
 ```bash
-make run              # Flutter Web + Go 서버 빌드 후 기본 127.0.0.1:8787 실행
-make run-tailnet      # Tailscale IPv4(tailscale ip -4)로 명시 바인딩 실행
-make run TAILNET=1    # 위와 동일 (PORT=9090 등 포트 지정 가능)
-make run HOST=10.0.0.5 PORT=8787  # 특정 명시적 IP로 직접 바인딩 실행
-make pull-run         # git pull 후 127.0.0.1:8787 재빌드·실행
-make pull-run-tailnet # git pull 후 Tailnet IP로 재빌드·실행
-make build            # 실행 없이 웹 + 서버 바이너리만 빌드
+make run                         # Flutter Web + Go 서버 빌드 후 기본 127.0.0.1:8787 실행
+make run-tailnet                 # 127.0.0.1:8787 + Tailscale IPv4 동시 바인딩 실행
+make run-tailnet TAILNET_ONLY=1  # Tailscale IPv4 단독 바인딩 실행
+make run HOST=10.0.0.5 PORT=8787 # 특정 명시적 IP로 직접 바인딩 실행
+make pull-run                    # git pull 후 127.0.0.1:8787 재빌드·실행
+make pull-run-tailnet            # git pull 후 로컬+Tailnet IP 동시 바인딩 재빌드·실행
+make build                       # 실행 없이 웹 + 서버 바이너리만 빌드
 ```
 
-> 보안을 위해 서버 `-addr` 인자는 `:8787`, `0.0.0.0:8787`, `[::]:8787` 같은 와일드카드 주소나 호스트명 대신 **명시적 IP(`ip:port`)**만 허용합니다.
+### 전용 런타임 배포 + macOS launchd 상시 실행 (권장)
+개발 리포의 빌드/수정 작업과 분리해 `~/.local/share/dub-namattara`에 바이너리·웹 번들·DB를 두고 백그라운드 LaunchAgent로 운영합니다.
+```bash
+make deploy-tailnet   # 빌드 후 ~/.local/share/dub-namattara 배포 + 127.0.0.1 & Tailnet IP 동시 바인딩 launchd 기동
+make deploy-status    # launchd 상태 및 각 주소 /api/v1/health 확인
+make deploy-logs      # 최근 stdout / stderr 로그 확인
+make deploy-stop      # LaunchAgent 중지 (DB는 유지)
+```
+- 다른 DB 파일을 재사용하려면 `DEPLOY_DB=/경로/dub-namattara.db make deploy-tailnet`처럼 지정합니다.
+- Tailnet IP 단독으로 띄우려면 `make deploy-tailnet TAILNET_ONLY=1`을 사용합니다.
+
+> 보안을 위해 서버 `-addr` 인자는 `:8787`, `0.0.0.0:8787`, `[::]:8787` 같은 와일드카드 주소나 호스트명 대신 **명시적 IP(`ip:port`, 쉼표로 복수 지정 가능)**만 허용합니다. 복수 지정 시 loopback 주소가 포함돼 있으면 MCP 기본 URL은 loopback 주소를 우선 사용합니다.
 
 ### 1. Flutter Web 빌드
 ```bash

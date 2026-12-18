@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -31,12 +32,12 @@ func main() {
 		os.Exit(runHookCheck(os.Args[2:]))
 	}
 
-	addr := flag.String("addr", "127.0.0.1:8787", "Explicit HTTP listen address (ip:port, e.g. 127.0.0.1:8787)")
+	addr := flag.String("addr", "127.0.0.1:8787", "Comma-separated explicit HTTP listen addresses (ip:port, e.g. 127.0.0.1:8787,100.64.1.2:8787)")
 	dbPath := flag.String("db", "./data/dub-namattara.db", "SQLite database path")
 	webDir := flag.String("web-dir", "../app/build/web", "Directory containing built Flutter Web static assets")
 	flag.Parse()
 
-	listenAddr, err := validateListenAddr(*addr)
+	listenAddrs, err := parseListenAddrs(*addr)
 	if err != nil {
 		slog.Error("invalid listen address", "addr", *addr, "error", err)
 		os.Exit(1)
@@ -56,7 +57,7 @@ func main() {
 	} else if cleaned > 0 {
 		slog.Info("detached stale sessions from previous run", "count", cleaned)
 	}
-	mcpURL := localMCPBaseURL(listenAddr)
+	mcpURL := localMCPBaseURL(listenAddrs)
 	tmuxMgr := tmux.NewManager(mcpURL)
 	mcpHandler := mcpserver.New(
 		svc,
@@ -76,28 +77,64 @@ func main() {
 	root.Handle("/api/v1/", apiHandler)
 	root.Handle("/", spaHandler(*webDir))
 
-	srv := &http.Server{
-		Addr:              listenAddr,
-		Handler:           root,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-
-	go func() {
-		slog.Info("dub-namattara server listening", "addr", listenAddr, "url", "http://"+listenAddr, "mcp_url", mcpURL, "db", *dbPath, "web_dir", *webDir)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			slog.Error("server error", "error", err)
+	listeners := make([]net.Listener, 0, len(listenAddrs))
+	for _, la := range listenAddrs {
+		ln, err := net.Listen("tcp", la)
+		if err != nil {
+			for _, open := range listeners {
+				_ = open.Close()
+			}
+			slog.Error("failed to bind listen address", "addr", la, "error", err)
 			os.Exit(1)
 		}
-	}()
+		listeners = append(listeners, ln)
+	}
+
+	urls := make([]string, len(listenAddrs))
+	servers := make([]*http.Server, len(listenAddrs))
+	errCh := make(chan error, len(listenAddrs))
+	var wg sync.WaitGroup
+	for i, ln := range listeners {
+		la := listenAddrs[i]
+		urls[i] = "http://" + la
+		srv := &http.Server{
+			Addr:              la,
+			Handler:           root,
+			ReadHeaderTimeout: 10 * time.Second,
+		}
+		servers[i] = srv
+		wg.Add(1)
+		go func(l net.Listener, s *http.Server, bindAddr string) {
+			defer wg.Done()
+			if err := s.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errCh <- fmt.Errorf("%s: %w", bindAddr, err)
+			}
+		}(ln, srv, la)
+	}
+
+	slog.Info("dub-namattara server listening", "urls", urls, "mcp_url", mcpURL, "db", *dbPath, "web_dir", *webDir)
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	<-sigCh
 
-	slog.Info("shutting down server")
+	exitCode := 0
+	select {
+	case <-sigCh:
+		slog.Info("shutting down server")
+	case err := <-errCh:
+		slog.Error("server error", "error", err)
+		exitCode = 1
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = srv.Shutdown(ctx)
+	for _, srv := range servers {
+		_ = srv.Shutdown(ctx)
+	}
+	wg.Wait()
+	if exitCode != 0 {
+		os.Exit(exitCode)
+	}
 }
 
 func setNoStoreHeaders(w http.ResponseWriter) {
@@ -247,16 +284,50 @@ func validateListenAddr(raw string) (string, error) {
 	return net.JoinHostPort(ip.String(), strconv.Itoa(port)), nil
 }
 
-func localMCPBaseURL(listenAddr string) string {
-	addr := strings.TrimSpace(listenAddr)
-	if addr == "" {
-		return "http://127.0.0.1:8787/mcp"
+func parseListenAddrs(raw string) ([]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, fmt.Errorf("listen address is required (e.g. 127.0.0.1:8787)")
 	}
-	if validated, err := validateListenAddr(addr); err == nil {
-		return "http://" + validated + "/mcp"
+	parts := strings.Split(trimmed, ",")
+	out := make([]string, 0, len(parts))
+	seen := make(map[string]struct{}, len(parts))
+	for _, part := range parts {
+		validated, err := validateListenAddr(part)
+		if err != nil {
+			return nil, err
+		}
+		if _, dup := seen[validated]; dup {
+			continue
+		}
+		seen[validated] = struct{}{}
+		out = append(out, validated)
 	}
-	if strings.HasPrefix(addr, ":") {
-		return "http://127.0.0.1" + addr + "/mcp"
+	if len(out) == 0 {
+		return nil, fmt.Errorf("at least one explicit listen address is required")
 	}
-	return "http://" + addr + "/mcp"
+	return out, nil
+}
+
+func localMCPBaseURL(listenAddrs []string) string {
+	firstValid := ""
+	for _, raw := range listenAddrs {
+		validated, err := validateListenAddr(raw)
+		if err != nil {
+			continue
+		}
+		if firstValid == "" {
+			firstValid = validated
+		}
+		host, _, err := net.SplitHostPort(validated)
+		if err == nil {
+			if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+				return "http://" + validated + "/mcp"
+			}
+		}
+	}
+	if firstValid != "" {
+		return "http://" + firstValid + "/mcp"
+	}
+	return "http://127.0.0.1:8787/mcp"
 }

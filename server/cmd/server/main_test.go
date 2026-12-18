@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestValidateListenAddr(t *testing.T) {
 	t.Run("accepts explicit IPv4 and IPv6 addresses", func(t *testing.T) {
@@ -44,18 +47,73 @@ func TestValidateListenAddr(t *testing.T) {
 	})
 }
 
+func TestParseListenAddrs(t *testing.T) {
+	t.Run("accepts single, dual, deduplicated, and IPv4+IPv6 lists", func(t *testing.T) {
+		cases := []struct {
+			input string
+			want  []string
+		}{
+			{
+				input: "127.0.0.1:8787",
+				want:  []string{"127.0.0.1:8787"},
+			},
+			{
+				input: "127.0.0.1:8787, 100.64.10.20:8787",
+				want:  []string{"127.0.0.1:8787", "100.64.10.20:8787"},
+			},
+			{
+				input: "127.0.0.1:8787,100.64.10.20:8787,127.0.0.1:8787",
+				want:  []string{"127.0.0.1:8787", "100.64.10.20:8787"},
+			},
+			{
+				input: "100.64.10.20:8787,[::1]:8787",
+				want:  []string{"100.64.10.20:8787", "[::1]:8787"},
+			},
+		}
+		for _, tc := range cases {
+			got, err := parseListenAddrs(tc.input)
+			if err != nil {
+				t.Fatalf("parseListenAddrs(%q) unexpected error: %v", tc.input, err)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("parseListenAddrs(%q) = %v, want %v", tc.input, got, tc.want)
+			}
+		}
+	})
+
+	t.Run("rejects empty or invalid entries in list", func(t *testing.T) {
+		invalid := []string{
+			"",
+			"   ",
+			"127.0.0.1:8787,",
+			"127.0.0.1:8787,0.0.0.0:8787",
+			"100.64.10.20:8787,localhost:8787",
+			"127.0.0.1:8787,:8787",
+			"127.0.0.1:8787,100.64.10.20:99999",
+		}
+		for _, tc := range invalid {
+			if got, err := parseListenAddrs(tc); err == nil {
+				t.Fatalf("parseListenAddrs(%q) = %v, expected error", tc, got)
+			}
+		}
+	})
+}
+
 func TestLocalMCPBaseURL(t *testing.T) {
 	cases := []struct {
-		addr string
-		want string
+		addrs []string
+		want  string
 	}{
-		{addr: "127.0.0.1:8787", want: "http://127.0.0.1:8787/mcp"},
-		{addr: "100.64.10.20:8787", want: "http://100.64.10.20:8787/mcp"},
-		{addr: "[::1]:8787", want: "http://[::1]:8787/mcp"},
+		{addrs: nil, want: "http://127.0.0.1:8787/mcp"},
+		{addrs: []string{"127.0.0.1:8787"}, want: "http://127.0.0.1:8787/mcp"},
+		{addrs: []string{"100.64.10.20:8787"}, want: "http://100.64.10.20:8787/mcp"},
+		{addrs: []string{"127.0.0.1:8787", "100.64.10.20:8787"}, want: "http://127.0.0.1:8787/mcp"},
+		{addrs: []string{"100.64.10.20:8787", "127.0.0.1:8787"}, want: "http://127.0.0.1:8787/mcp"},
+		{addrs: []string{"[::1]:8787"}, want: "http://[::1]:8787/mcp"},
 	}
 	for _, tc := range cases {
-		if got := localMCPBaseURL(tc.addr); got != tc.want {
-			t.Fatalf("localMCPBaseURL(%q) = %q, want %q", tc.addr, got, tc.want)
+		if got := localMCPBaseURL(tc.addrs); got != tc.want {
+			t.Fatalf("localMCPBaseURL(%v) = %q, want %q", tc.addrs, got, tc.want)
 		}
 	}
 }
