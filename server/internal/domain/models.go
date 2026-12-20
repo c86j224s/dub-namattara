@@ -322,3 +322,28 @@ type WorkspaceOverview struct {
 	StaleCount      int              `json:"stale_count"`
 	UnreadMentions  int              `json:"unread_mentions"`
 }
+
+type TeamPresetRole struct {
+	Slug        string       `json:"slug"`
+	Name        string       `json:"name"`
+	Description string       `json:"description"`
+	Scope       RoleScope    `json:"scope"`
+	Launcher    RoleLauncher `json:"launcher"`
+}
+
+type TeamPreset struct {
+	ID          string           `json:"id"`
+	Name        string           `json:"name"`
+	Description string           `json:"description"`
+	Roles       []TeamPresetRole `json:"roles"`
+	Builtin     bool             `json:"builtin"`
+	CreatedAt   time.Time        `json:"created_at"`
+	UpdatedAt   time.Time        `json:"updated_at"`
+}
+
+type ApplyTeamPresetResult struct {
+	PresetName string   `json:"preset_name"`
+	Created    []string `json:"created"`
+	Updated    []string `json:"updated"`
+	Skipped    []string `json:"skipped"`
+}

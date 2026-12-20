@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -162,6 +163,11 @@ class _RolesViewState extends ConsumerState<RolesView> {
               MetricPill(label: 'clients', value: '$activeClients', color: AppTheme.cyan),
           ],
           actions: [
+            OutlinedButton.icon(
+              onPressed: () => _showTeamPresetsDialog(context, projectId),
+              icon: const Icon(Icons.groups_2_outlined, size: 17),
+              label: const Text('Presets'),
+            ),
             FilledButton.icon(
               onPressed: () => _showRoleDialog(context, ref, projectId, project: currentProject),
               icon: const Icon(Icons.add, size: 17),
@@ -1262,27 +1268,53 @@ class _TmuxLogsDialog extends ConsumerStatefulWidget {
 }
 
 class _TmuxLogsDialogState extends ConsumerState<_TmuxLogsDialog> {
+  final TextEditingController _inputCtrl = TextEditingController();
+  Timer? _pollTimer;
   String _logs = '';
   bool _loading = true;
+  bool _autoFollow = true;
+  bool _sending = false;
   String? _error;
 
   @override
   void initState() {
     super.initState();
     _refresh();
+    _syncTimer();
   }
 
-  Future<void> _refresh() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    _inputCtrl.dispose();
+    super.dispose();
+  }
+
+  void _syncTimer() {
+    _pollTimer?.cancel();
+    if (_autoFollow) {
+      _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+        if (mounted && !_loading && !_sending) {
+          _refresh(silent: true);
+        }
+      });
+    }
+  }
+
+  Future<void> _refresh({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       final text = await ref.read(apiClientProvider).getTmuxLogs(widget.projectId, widget.role.slug, lines: 150);
       if (!mounted) return;
       setState(() {
         _logs = text;
         _loading = false;
+        _error = null;
       });
     } catch (e) {
       if (!mounted) return;
@@ -1293,26 +1325,120 @@ class _TmuxLogsDialogState extends ConsumerState<_TmuxLogsDialog> {
     }
   }
 
+  Future<void> _sendKeys({String text = '', String key = '', bool enter = false, bool clearInput = false}) async {
+    if (_sending) return;
+    setState(() => _sending = true);
+    try {
+      final nextLogs = await ref.read(apiClientProvider).sendTmuxKeys(
+            widget.projectId,
+            widget.role.slug,
+            text: text,
+            key: key,
+            enter: enter,
+            lines: 150,
+          );
+      if (!mounted) return;
+      if (clearInput) {
+        _inputCtrl.clear();
+      }
+      setState(() {
+        if (nextLogs.isNotEmpty) {
+          _logs = nextLogs;
+        }
+        _error = null;
+      });
+      if (nextLogs.isEmpty) {
+        await _refresh(silent: true);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to send keys: $e')),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _sending = false);
+      }
+    }
+  }
+
+  void _submitInput() {
+    final text = _inputCtrl.text;
+    if (text.trim().isEmpty) {
+      _sendKeys(key: 'Enter');
+      return;
+    }
+    _sendKeys(text: text, enter: true, clearInput: true);
+  }
+
   @override
   Widget build(BuildContext context) {
     final attachCmd = 'tmux attach -t ${widget.sessionName}:${widget.role.slug}';
     final hasTrustPrompt = _logs.toLowerCase().contains('trust this folder');
+    final isMobile = AppLayout.isMobile(context);
+
+    Widget quickKeyChip(String label, {String? keyName, String? literal, bool enter = false, Color? color}) {
+      final fg = color ?? Colors.white70;
+      return ActionChip(
+        visualDensity: VisualDensity.compact,
+        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        backgroundColor: fg.withValues(alpha: 0.1),
+        side: BorderSide(color: fg.withValues(alpha: 0.38)),
+        label: Text(
+          label,
+          style: AppTheme.monoStyle.copyWith(fontSize: 11, fontWeight: FontWeight.w700, color: fg),
+        ),
+        onPressed: _sending
+            ? null
+            : () {
+                if (keyName != null) {
+                  _sendKeys(key: keyName);
+                } else {
+                  _sendKeys(text: literal ?? '', enter: enter);
+                }
+              },
+      );
+    }
+
     return AlertDialog(
+      insetPadding: EdgeInsets.symmetric(horizontal: isMobile ? 10 : 24, vertical: isMobile ? 16 : 24),
       title: Row(
         children: [
           const Icon(Icons.terminal, size: 20, color: AppTheme.cyan),
-          const SizedBox(width: 10),
-          Expanded(child: Text('tmux @${widget.role.slug} (${widget.sessionName})')),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              isMobile ? '@${widget.role.slug}' : 'tmux @${widget.role.slug} (${widget.sessionName})',
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          const SizedBox(width: 6),
+          FilterChip(
+            visualDensity: VisualDensity.compact,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            avatar: PulsingDot(
+              color: _autoFollow ? AppTheme.emerald : Colors.white38,
+              size: 6,
+              animate: _autoFollow,
+            ),
+            label: Text(_autoFollow ? 'Live' : 'Paused', style: const TextStyle(fontSize: 11)),
+            selected: _autoFollow,
+            selectedColor: AppTheme.emerald.withValues(alpha: 0.16),
+            onSelected: (v) {
+              setState(() => _autoFollow = v);
+              _syncTimer();
+            },
+          ),
           IconButton(
             tooltip: 'Refresh pane output',
-            onPressed: _loading ? null : _refresh,
+            onPressed: _loading ? null : () => _refresh(),
             icon: const Icon(Icons.refresh, size: 18),
           ),
         ],
       ),
       content: SizedBox(
         width: AppLayout.dialogWidth(context, 720),
-        height: math.min(440.0, MediaQuery.sizeOf(context).height * 0.7),
+        height: math.min(480.0, MediaQuery.sizeOf(context).height * 0.68),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1325,15 +1451,25 @@ class _TmuxLogsDialogState extends ConsumerState<_TmuxLogsDialog> {
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(color: AppTheme.amber.withValues(alpha: 0.5)),
                 ),
-                child: Row(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     const Icon(Icons.security_outlined, size: 16, color: AppTheme.amber),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        "Workspace trust prompt detected — run 'tmux attach -t ${widget.sessionName}' once to confirm folder trust.",
-                        style: const TextStyle(fontSize: 12, color: AppTheme.amber),
+                    const Text(
+                      'Workspace trust prompt detected.',
+                      style: TextStyle(fontSize: 12, color: AppTheme.amber),
+                    ),
+                    FilledButton.tonalIcon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: AppTheme.amber.withValues(alpha: 0.22),
+                        foregroundColor: AppTheme.amber,
+                        visualDensity: VisualDensity.compact,
                       ),
+                      onPressed: _sending ? null : () => _sendKeys(key: 'Enter'),
+                      icon: const Icon(Icons.keyboard_return, size: 14),
+                      label: const Text('Approve (Enter)', style: TextStyle(fontSize: 11.5)),
                     ),
                   ],
                 ),
@@ -1360,6 +1496,44 @@ class _TmuxLogsDialogState extends ConsumerState<_TmuxLogsDialog> {
                           ),
               ),
             ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                quickKeyChip('Enter', keyName: 'Enter', color: AppTheme.emerald),
+                quickKeyChip('y', literal: 'y', enter: true, color: AppTheme.cyan),
+                quickKeyChip('n', literal: 'n', enter: true, color: AppTheme.amber),
+                quickKeyChip('Ctrl+C', keyName: 'C-c', color: AppTheme.rose),
+                quickKeyChip('Esc', keyName: 'Escape', color: Colors.white60),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _inputCtrl,
+                    enabled: !_sending,
+                    style: AppTheme.monoStyle.copyWith(fontSize: 12.5),
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      hintText: 'Send input to tmux pane...',
+                    ),
+                    onSubmitted: (_) => _submitInput(),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconButton.filled(
+                  tooltip: 'Send input + Enter',
+                  onPressed: _sending ? null : _submitInput,
+                  icon: _sending
+                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.send, size: 17),
+                ),
+              ],
+            ),
           ],
         ),
       ),
@@ -1374,6 +1548,343 @@ class _TmuxLogsDialogState extends ConsumerState<_TmuxLogsDialog> {
           icon: const Icon(Icons.copy, size: 15),
           label: const Text('Copy attach'),
         ),
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close')),
+      ],
+    );
+  }
+}
+
+Future<void> _showTeamPresetsDialog(BuildContext context, String projectId) async {
+  await showDialog<void>(
+    context: context,
+    builder: (_) => _TeamPresetsDialog(projectId: projectId),
+  );
+}
+
+class _TeamPresetsDialog extends ConsumerStatefulWidget {
+  final String projectId;
+
+  const _TeamPresetsDialog({required this.projectId});
+
+  @override
+  ConsumerState<_TeamPresetsDialog> createState() => _TeamPresetsDialogState();
+}
+
+class _TeamPresetsDialogState extends ConsumerState<_TeamPresetsDialog> {
+  final TextEditingController _nameCtrl = TextEditingController();
+  final TextEditingController _descCtrl = TextEditingController();
+  bool _overwrite = false;
+  bool _busy = false;
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _descCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _saveCurrentTeam() async {
+    final name = _nameCtrl.text.trim();
+    if (name.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Enter a preset name first.')),
+      );
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      await ref.read(apiClientProvider).saveTeamPresetFromProject(
+            widget.projectId,
+            name: name,
+            description: _descCtrl.text.trim(),
+          );
+      _nameCtrl.clear();
+      _descCtrl.clear();
+      ref.invalidate(teamPresetsProvider);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Saved preset "$name"'), duration: const Duration(seconds: 2)),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to save preset: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _applyPreset(TeamPreset preset) async {
+    setState(() => _busy = true);
+    try {
+      final res = await ref.read(apiClientProvider).applyTeamPreset(
+            widget.projectId,
+            preset.id,
+            overwrite: _overwrite,
+          );
+      ref.invalidate(rolesProvider);
+      ref.invalidate(tmuxStatusProvider);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Applied "${res.presetName}": +${res.created.length} created, ${res.updated.length} updated, ${res.skipped.length} skipped',
+            ),
+            duration: const Duration(seconds: 3),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to apply preset: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _deletePreset(TeamPreset preset) async {
+    setState(() => _busy = true);
+    try {
+      await ref.read(apiClientProvider).deleteTeamPreset(preset.id);
+      ref.invalidate(teamPresetsProvider);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Deleted preset "${preset.name}"'), duration: const Duration(seconds: 2)),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to delete preset: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final presetsAsync = ref.watch(teamPresetsProvider);
+    final isMobile = AppLayout.isMobile(context);
+
+    return AlertDialog(
+      insetPadding: EdgeInsets.symmetric(horizontal: isMobile ? 10 : 24, vertical: isMobile ? 16 : 24),
+      title: Row(
+        children: [
+          const Icon(Icons.groups_2_outlined, size: 20, color: AppTheme.gold),
+          const SizedBox(width: 8),
+          const Expanded(
+            child: Text('Team Presets', overflow: TextOverflow.ellipsis),
+          ),
+          IconButton(
+            tooltip: 'Refresh presets',
+            onPressed: _busy ? null : () => ref.invalidate(teamPresetsProvider),
+            icon: const Icon(Icons.refresh, size: 18),
+          ),
+        ],
+      ),
+      content: SizedBox(
+        width: AppLayout.dialogWidth(context, 640),
+        height: math.min(540.0, MediaQuery.sizeOf(context).height * 0.72),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AppTheme.surfaceElevated,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppTheme.borderBright),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text(
+                    'Save Current Project Team',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: AppTheme.gold),
+                  ),
+                  const SizedBox(height: 8),
+                  if (isMobile) ...[
+                    TextField(
+                      controller: _nameCtrl,
+                      decoration: const InputDecoration(isDense: true, hintText: 'Preset name'),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: _descCtrl,
+                      decoration: const InputDecoration(isDense: true, hintText: 'Description (optional)'),
+                    ),
+                    const SizedBox(height: 8),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: FilledButton.icon(
+                        onPressed: _busy ? null : _saveCurrentTeam,
+                        icon: const Icon(Icons.bookmark_add_outlined, size: 16),
+                        label: const Text('Save Preset'),
+                      ),
+                    ),
+                  ] else
+                    Row(
+                      children: [
+                        Expanded(
+                          flex: 2,
+                          child: TextField(
+                            controller: _nameCtrl,
+                            decoration: const InputDecoration(isDense: true, hintText: 'Preset name'),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          flex: 3,
+                          child: TextField(
+                            controller: _descCtrl,
+                            decoration: const InputDecoration(isDense: true, hintText: 'Description (optional)'),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton.icon(
+                          onPressed: _busy ? null : _saveCurrentTeam,
+                          icon: const Icon(Icons.bookmark_add_outlined, size: 16),
+                          label: const Text('Save'),
+                        ),
+                      ],
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Switch(
+                  value: _overwrite,
+                  onChanged: _busy ? null : (v) => setState(() => _overwrite = v),
+                ),
+                const SizedBox(width: 6),
+                const Expanded(
+                  child: Text(
+                    'Overwrite existing roles (preserves saved session ID)',
+                    style: TextStyle(fontSize: 12, color: Colors.white70),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Expanded(
+              child: presetsAsync.when(
+                loading: () => const Center(child: CircularProgressIndicator()),
+                error: (e, _) => Center(child: Text('Error: $e', style: const TextStyle(color: AppTheme.rose))),
+                data: (presets) {
+                  if (presets.isEmpty) {
+                    return const Center(
+                      child: Text('No presets saved yet.', style: TextStyle(color: Colors.white54)),
+                    );
+                  }
+                  return ListView.separated(
+                    itemCount: presets.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 8),
+                    itemBuilder: (context, idx) {
+                      final p = presets[idx];
+                      return Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: AppTheme.card,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: p.builtin ? AppTheme.borderBright : AppTheme.gold.withValues(alpha: 0.4)),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    p.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                StatusBadge(
+                                  label: p.builtin ? 'BUILT-IN' : 'CUSTOM',
+                                  color: p.builtin ? AppTheme.cyan : AppTheme.gold,
+                                ),
+                              ],
+                            ),
+                            if (p.description.isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                p.description,
+                                style: const TextStyle(fontSize: 12, color: Colors.white60),
+                              ),
+                            ],
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 5,
+                              children: [
+                                for (final r in p.roles)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                                    decoration: BoxDecoration(
+                                      color: AppTheme.bg,
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(color: AppTheme.roleColor(r.slug).withValues(alpha: 0.45)),
+                                    ),
+                                    child: Text(
+                                      r.launcher.agent.isNotEmpty ? '@${r.slug} · ${r.launcher.agent}' : '@${r.slug}',
+                                      style: AppTheme.monoStyle.copyWith(
+                                        fontSize: 10.5,
+                                        color: AppTheme.roleColor(r.slug),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                FilledButton.tonalIcon(
+                                  style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
+                                  onPressed: _busy ? null : () => _applyPreset(p),
+                                  icon: const Icon(Icons.play_for_work, size: 16),
+                                  label: const Text('Apply', style: TextStyle(fontSize: 12)),
+                                ),
+                                if (!p.builtin)
+                                  OutlinedButton.icon(
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: AppTheme.rose,
+                                      side: BorderSide(color: AppTheme.rose.withValues(alpha: 0.45)),
+                                      visualDensity: VisualDensity.compact,
+                                    ),
+                                    onPressed: _busy ? null : () => _deletePreset(p),
+                                    icon: const Icon(Icons.delete_outline, size: 15),
+                                    label: const Text('Delete', style: TextStyle(fontSize: 12)),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close')),
       ],
     );

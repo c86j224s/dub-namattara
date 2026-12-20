@@ -1,12 +1,12 @@
 {
-    "name": "dub_namattara_app",
-    "short_name": "dub_namattara_app",
+    "name": "dub-namattara · 운명의 서판",
+    "short_name": "dub-namattara",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
-    "orientation": "portrait-primary",
+    "background_color": "#07090F",
+    "theme_color": "#0D111A",
+    "description": "Multi-Agent Orchestration & Memory Console",
+    "orientation": "any",
     "prefer_related_applications": false,
     "icons": [
         {

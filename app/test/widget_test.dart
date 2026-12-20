@@ -4,12 +4,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:dub_namattara_app/app_shell.dart';
+import 'package:dub_namattara_app/core/api_client.dart';
 import 'package:dub_namattara_app/core/model_catalog.dart';
 import 'package:dub_namattara_app/core/models.dart';
 import 'package:dub_namattara_app/core/providers.dart';
 import 'package:dub_namattara_app/core/theme.dart';
 import 'package:dub_namattara_app/features/dag/dag_view.dart';
 import 'package:dub_namattara_app/features/knowledge/knowledge_view.dart';
+import 'package:dub_namattara_app/features/roles/roles_view.dart';
 
 void main() {
   testWidgets('AppShell renders 5 navigation views with empty project state', (WidgetTester tester) async {
@@ -1100,6 +1102,192 @@ void main() {
     await tester.pump(const Duration(milliseconds: 250));
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('Roles Team Presets and tmux remote control dialogs render cleanly on mobile (390x844)',
+      (WidgetTester tester) async {
+    final now = DateTime(2026, 12, 21, 8, 20);
+    final mockProjects = [
+      Project(
+        id: 'p-1',
+        slug: 'mobile-ops',
+        name: 'Mobile Ops',
+        description: 'Remote tmux & preset test',
+        createdAt: now,
+        updatedAt: now,
+      ),
+    ];
+    final mockRoles = [
+      Role(
+        id: 'r-be',
+        projectId: 'p-1',
+        slug: 'backend',
+        name: 'Backend Engineer',
+        description: 'Go server',
+        scope: RoleScope(paths: const ['server/']),
+        launcher: const RoleLauncher(agent: 'codex', effort: 'high'),
+        isHuman: false,
+      ),
+    ];
+    final mockTmux = TmuxProjectStatus(
+      tmuxAvailable: true,
+      sessionName: 'dub-mobile-ops',
+      sessionRunning: true,
+      attachCommand: 'tmux attach -t dub-mobile-ops',
+      windows: const [
+        TmuxWindowStatus(
+          roleId: 'r-be',
+          roleSlug: 'backend',
+          windowName: 'backend',
+          agent: 'codex',
+          permissionMode: 'unattended',
+          workdir: '/tmp/mobile-ops',
+          running: true,
+          dead: false,
+          exitCode: 0,
+          paneCommand: 'codex',
+          panePid: '1234',
+          canResume: false,
+          lastSessionId: '',
+        ),
+      ],
+    );
+    final mockPresets = [
+      TeamPreset(
+        id: 'builtin-fullstack',
+        name: 'Fullstack Core',
+        description: 'Chief + Architect + Backend + Frontend + QA',
+        builtin: true,
+        createdAt: now,
+        updatedAt: now,
+        roles: [
+          TeamPresetRole(
+            slug: 'backend',
+            name: 'Backend',
+            scope: RoleScope(paths: const ['server/']),
+            launcher: const RoleLauncher(agent: 'codex'),
+          ),
+          TeamPresetRole(
+            slug: 'qa',
+            name: 'QA',
+            scope: RoleScope(),
+            launcher: const RoleLauncher(agent: 'claude'),
+          ),
+        ],
+      ),
+      TeamPreset(
+        id: 'custom-1',
+        name: 'My Custom Squad',
+        description: 'Custom template',
+        builtin: false,
+        createdAt: now,
+        updatedAt: now,
+        roles: [
+          TeamPresetRole(
+            slug: 'frontend',
+            name: 'Frontend',
+            scope: RoleScope(paths: const ['app/']),
+            launcher: const RoleLauncher(agent: 'codex'),
+          ),
+        ],
+      ),
+    ];
+    final fakeApi = _FakeTmuxApiClient();
+
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          apiClientProvider.overrideWithValue(fakeApi),
+          selectedProjectIdProvider.overrideWith(_FixedProjectNotifier.new),
+          projectsProvider.overrideWith((ref) async => mockProjects),
+          rolesProvider.overrideWith((ref) async => mockRoles),
+          tmuxStatusProvider.overrideWith((ref) async => mockTmux),
+          teamPresetsProvider.overrideWith((ref) async => mockPresets),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: const Scaffold(body: RolesView()),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(tester.takeException(), isNull);
+
+    // Open Team Presets dialog on 390x844
+    await tester.tap(find.text('Presets'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(tester.takeException(), isNull);
+    expect(find.text('Team Presets'), findsOneWidget);
+    expect(find.text('Fullstack Core'), findsOneWidget);
+    expect(find.text('My Custom Squad'), findsOneWidget);
+    expect(find.text('@backend · codex'), findsOneWidget);
+    expect(find.text('@frontend · codex'), findsOneWidget);
+    expect(find.text('Delete'), findsOneWidget);
+
+    await tester.tap(find.text('Close'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(tester.takeException(), isNull);
+
+    // Open tmux remote logs & control dialog on 390x844
+    await tester.tap(find.byTooltip('View tmux pane logs'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(tester.takeException(), isNull);
+    expect(find.text('Live'), findsOneWidget);
+    expect(find.text('Approve (Enter)'), findsOneWidget);
+    expect(find.text('Enter'), findsOneWidget);
+    expect(find.text('y'), findsOneWidget);
+    expect(find.text('Ctrl+C'), findsOneWidget);
+    expect(find.text('Send input to tmux pane...'), findsOneWidget);
+
+    await tester.tap(find.text('y'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(fakeApi.lastSentText, 'y');
+    expect(fakeApi.lastSentEnter, isTrue);
+
+    await tester.tap(find.text('Close'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(tester.takeException(), isNull);
+  });
+}
+
+class _FakeTmuxApiClient extends ApiClient {
+  String lastSentText = '';
+  String lastSentKey = '';
+  bool lastSentEnter = false;
+
+  _FakeTmuxApiClient() : super(baseUrl: 'http://127.0.0.1:8787');
+
+  @override
+  Future<String> getTmuxLogs(String projectId, String role, {int lines = 120}) async {
+    return 'Do you trust this folder?\n> Yes, proceed';
+  }
+
+  @override
+  Future<String> sendTmuxKeys(
+    String projectId,
+    String roleSlug, {
+    String text = '',
+    String key = '',
+    bool enter = false,
+    int lines = 150,
+  }) async {
+    lastSentText = text;
+    lastSentKey = key;
+    lastSentEnter = enter;
+    return 'Confirmed: running';
+  }
 }
 
 class _FixedProjectNotifier extends SelectedProjectNotifier {

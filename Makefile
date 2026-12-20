@@ -8,6 +8,7 @@ NARU_PROD_LABEL ?= prod
 NARU_DEV_LABEL ?= dev
 TAILNET ?= 0
 TAILNET_ONLY ?= 0
+TAILNET_SERVE ?= 0
 ADDR ?=
 DB ?= ./server/data/dub-namattara.db
 WEB_DIR ?= ./app/build/web
@@ -62,7 +63,7 @@ else \
 fi
 endef
 
-.PHONY: web server build run run-tailnet pull-run pull-run-tailnet deploy deploy-tailnet deploy-status deploy-logs deploy-stop naru-register naru-status test
+.PHONY: web server build run run-tailnet pull-run pull-run-tailnet deploy deploy-tailnet deploy-tailnet-https deploy-status deploy-logs deploy-stop naru-register naru-status test
 
 web:
 	cd app && flutter build web
@@ -97,11 +98,15 @@ deploy: build
 	$(RESOLVE_PORT); \
 	$(RESOLVE_LISTEN_ADDR); \
 	DEPLOY_DIR="$(DEPLOY_DIR)" DEPLOY_DB="$(DEPLOY_DB)" LAUNCHD_LABEL="$(LAUNCHD_LABEL)" \
+		TAILNET_SERVE="$(TAILNET_SERVE)" \
 		LISTEN_ADDR="$$LISTEN_ADDR" SRC_BIN="./server/bin/dub-namattara" SRC_WEB="./app/build/web" \
 		./scripts/deploy-launchd.sh deploy
 
 deploy-tailnet:
 	$(MAKE) deploy TAILNET=1
+
+deploy-tailnet-https:
+	$(MAKE) deploy TAILNET=1 TAILNET_SERVE=1
 
 deploy-status:
 	@DEPLOY_DIR="$(DEPLOY_DIR)" DEPLOY_DB="$(DEPLOY_DB)" LAUNCHD_LABEL="$(LAUNCHD_LABEL)" \

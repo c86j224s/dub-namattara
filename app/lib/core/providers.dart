@@ -80,6 +80,10 @@ final rolesProvider = FutureProvider<List<Role>>((ref) async {
   return ref.watch(apiClientProvider).listRoles(pid);
 });
 
+final teamPresetsProvider = FutureProvider<List<TeamPreset>>((ref) async {
+  return ref.watch(apiClientProvider).listTeamPresets();
+});
+
 final tmuxStatusProvider = FutureProvider<TmuxProjectStatus?>((ref) async {
   final pid = ref.watch(selectedProjectIdProvider);
   if (pid == null) return null;

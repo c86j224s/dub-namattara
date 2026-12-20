@@ -917,3 +917,72 @@ func (m *Manager) CapturePane(ctx context.Context, proj domain.Project, role dom
 	}
 	return out, nil
 }
+
+type SendKeysOptions struct {
+	Text  string
+	Key   string
+	Enter bool
+}
+
+var allowedSpecialKeys = map[string]bool{
+	"Enter":  true,
+	"C-c":    true,
+	"C-d":    true,
+	"Escape": true,
+	"Tab":    true,
+	"Up":     true,
+	"Down":   true,
+	"Space":  true,
+	"BSpace": true,
+}
+
+func (m *Manager) SendKeys(ctx context.Context, proj domain.Project, role domain.Role, opts SendKeysOptions) error {
+	if !IsLaunchableRole(role) {
+		return fmt.Errorf("%w: role @%s is not launchable in tmux", domain.ErrInvalidInput, role.Slug)
+	}
+	if _, err := m.runner().LookPath("tmux"); err != nil {
+		return fmt.Errorf("tmux binary not found in PATH: %w", err)
+	}
+	sess := SessionName(proj.Slug)
+	winName := WindowName(role.Slug)
+	windows, err := m.listWindows(ctx, sess)
+	if err != nil {
+		return err
+	}
+	if _, ok := windows[winName]; !ok {
+		return fmt.Errorf("%w: tmux window %s:%s is not running", domain.ErrNotFound, sess, winName)
+	}
+	target := sess + ":" + winName
+
+	key := strings.TrimSpace(opts.Key)
+	if key != "" {
+		if !allowedSpecialKeys[key] {
+			return fmt.Errorf("%w: unsupported key %q", domain.ErrInvalidInput, key)
+		}
+		if _, stderr, err := m.runner().Run(ctx, "tmux", "send-keys", "-t", target, key); err != nil {
+			return fmt.Errorf("tmux send-keys failed: %s (%w)", strings.TrimSpace(stderr), err)
+		}
+		return nil
+	}
+
+	if opts.Text != "" {
+		if _, stderr, err := m.runner().Run(ctx, "tmux", "send-keys", "-t", target, "-l", "--", opts.Text); err != nil {
+			return fmt.Errorf("tmux send-keys failed: %s (%w)", strings.TrimSpace(stderr), err)
+		}
+		if opts.Enter {
+			if _, stderr, err := m.runner().Run(ctx, "tmux", "send-keys", "-t", target, "Enter"); err != nil {
+				return fmt.Errorf("tmux send-keys Enter failed: %s (%w)", strings.TrimSpace(stderr), err)
+			}
+		}
+		return nil
+	}
+
+	if opts.Enter {
+		if _, stderr, err := m.runner().Run(ctx, "tmux", "send-keys", "-t", target, "Enter"); err != nil {
+			return fmt.Errorf("tmux send-keys Enter failed: %s (%w)", strings.TrimSpace(stderr), err)
+		}
+		return nil
+	}
+
+	return fmt.Errorf("%w: text, key, or enter is required", domain.ErrInvalidInput)
+}

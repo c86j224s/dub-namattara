@@ -11,8 +11,55 @@ SERVICE_TARGET="$GUI_DOMAIN/$LAUNCHD_LABEL"
 SRC_BIN="${SRC_BIN:-./server/bin/dub-namattara}"
 SRC_WEB="${SRC_WEB:-./app/build/web}"
 LISTEN_ADDR="${LISTEN_ADDR:-127.0.0.1:8787}"
+TAILNET_SERVE="${TAILNET_SERVE:-0}"
+SERVE_MARKER="$DEPLOY_DIR/.tailnet-serve-port"
 LOG_OUT="$DEPLOY_DIR/logs/server.log"
 LOG_ERR="$DEPLOY_DIR/logs/server.err.log"
+
+find_tailscale_bin() {
+  local ts_bin
+  ts_bin="$(command -v tailscale || true)"
+  if [ -z "$ts_bin" ] && [ -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ]; then
+    ts_bin=/Applications/Tailscale.app/Contents/MacOS/Tailscale
+  fi
+  printf '%s' "$ts_bin"
+}
+
+extract_loopback_port() {
+  local addrs="$1"
+  IFS=',' read -r -a addr_arr <<< "$addrs"
+  local fallback=""
+  for raw in "${addr_arr[@]}"; do
+    local a
+    a="$(printf '%s' "$raw" | tr -d '[:space:]')"
+    [ -z "$a" ] && continue
+    local port="${a##*:}"
+    if [ -z "$fallback" ]; then
+      fallback="$port"
+    fi
+    case "$a" in
+      127.0.0.1:*|\[::1\]:*)
+        printf '%s' "$port"
+        return 0
+        ;;
+    esac
+  done
+  printf '%s' "$fallback"
+}
+
+print_serve_url() {
+  local ts_bin="$1"
+  local serve_port="$2"
+  local dns_name=""
+  if command -v python3 >/dev/null 2>&1; then
+    dns_name="$("$ts_bin" status --json 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print((d.get("Self") or {}).get("DNSName","").rstrip("."))' 2>/dev/null || true)"
+  fi
+  if [ -n "$dns_name" ]; then
+    echo "  [HTTPS] https://${dns_name}:${serve_port}/"
+  else
+    echo "  [HTTPS] Tailscale Serve enabled on HTTPS port ${serve_port} (check: tailscale serve status)"
+  fi
+}
 
 xml_escape() {
   local s="$1"
@@ -161,6 +208,24 @@ EOF
     tail -n 40 "$LOG_ERR" >&2 || true
     exit 1
   fi
+
+  if [ "$TAILNET_SERVE" = "1" ] || [ "$TAILNET_SERVE" = "true" ]; then
+    local ts_bin serve_port
+    ts_bin="$(find_tailscale_bin)"
+    if [ -z "$ts_bin" ]; then
+      echo "Error: tailscale CLI not found for TAILNET_SERVE=1" >&2
+      exit 1
+    fi
+    serve_port="$(extract_loopback_port "$LISTEN_ADDR")"
+    if [ -z "$serve_port" ]; then
+      echo "Error: could not determine port from LISTEN_ADDR=$LISTEN_ADDR" >&2
+      exit 1
+    fi
+    echo "Configuring Tailscale Serve HTTPS on port $serve_port -> http://127.0.0.1:$serve_port"
+    "$ts_bin" serve --bg --https="$serve_port" "http://127.0.0.1:$serve_port"
+    printf '%s\n' "$serve_port" > "$SERVE_MARKER"
+    print_serve_url "$ts_bin" "$serve_port"
+  fi
 }
 
 cmd_status() {
@@ -176,6 +241,16 @@ cmd_status() {
     check_health_all "$addrs" 1 || true
   else
     echo "Plist not found or missing -addr."
+  fi
+  if [ -f "$SERVE_MARKER" ]; then
+    local serve_port ts_bin
+    serve_port="$(tr -d '[:space:]' < "$SERVE_MARKER")"
+    ts_bin="$(find_tailscale_bin)"
+    if [ -n "$ts_bin" ] && [ -n "$serve_port" ]; then
+      print_serve_url "$ts_bin" "$serve_port"
+    else
+      echo "  [HTTPS] Tailscale Serve marker present (port ${serve_port:-unknown})"
+    fi
   fi
 }
 
@@ -196,6 +271,16 @@ cmd_logs() {
 }
 
 cmd_stop() {
+  if [ -f "$SERVE_MARKER" ]; then
+    local serve_port ts_bin
+    serve_port="$(tr -d '[:space:]' < "$SERVE_MARKER")"
+    ts_bin="$(find_tailscale_bin)"
+    if [ -n "$ts_bin" ] && [ -n "$serve_port" ]; then
+      "$ts_bin" serve --https="$serve_port" off >/dev/null 2>&1 || true
+      echo "Disabled Tailscale Serve HTTPS on port $serve_port"
+    fi
+    rm -f "$SERVE_MARKER"
+  fi
   if launchctl bootout "$SERVICE_TARGET" 2>/dev/null; then
     echo "Stopped LaunchAgent: $LAUNCHD_LABEL"
   else

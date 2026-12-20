@@ -504,3 +504,65 @@ func TestAutoDetectAntigravitySessionIDMultiRole(t *testing.T) {
 		t.Fatalf("unexpected antigravity mapping: %+v", assigned)
 	}
 }
+
+func TestSendKeysLiteralAndSpecialKeys(t *testing.T) {
+	runner := &mockRunner{
+		hasTmux:        true,
+		sessionRunning: true,
+		sessionName:    "dub-alpha",
+		windows: map[string]mockPaneState{
+			"backend": {pid: "1001", command: "claude"},
+		},
+	}
+	mgr := tmux.NewManager("http://127.0.0.1:8787/mcp")
+	mgr.Runner = runner
+	ctx := context.Background()
+	proj := domain.Project{ID: "p-1", Slug: "alpha", Name: "Alpha"}
+	be := domain.Role{ID: "r-be", Slug: "backend", Name: "Backend", IsHuman: false}
+	human := domain.Role{ID: "r-h", Slug: "human", Name: "Human", IsHuman: true}
+	qa := domain.Role{ID: "r-qa", Slug: "qa", Name: "QA", IsHuman: false}
+
+	// Non-launchable role rejected
+	if err := mgr.SendKeys(ctx, proj, human, tmux.SendKeysOptions{Key: "Enter"}); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for human role, got %v", err)
+	}
+	// Missing window rejected
+	if err := mgr.SendKeys(ctx, proj, qa, tmux.SendKeysOptions{Key: "Enter"}); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for missing window, got %v", err)
+	}
+	// Unsupported special key rejected
+	if err := mgr.SendKeys(ctx, proj, be, tmux.SendKeysOptions{Key: "rm -rf /"}); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for unsupported key, got %v", err)
+	}
+	// Empty options rejected
+	if err := mgr.SendKeys(ctx, proj, be, tmux.SendKeysOptions{}); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for empty opts, got %v", err)
+	}
+
+	// Special key Enter
+	runner.calls = nil
+	if err := mgr.SendKeys(ctx, proj, be, tmux.SendKeysOptions{Key: "C-c"}); err != nil {
+		t.Fatalf("SendKeys C-c failed: %v", err)
+	}
+	last := runner.calls[len(runner.calls)-1]
+	if strings.Join(last.args, " ") != "send-keys -t dub-alpha:backend C-c" {
+		t.Fatalf("unexpected C-c args: %v", last.args)
+	}
+
+	// Literal text + Enter
+	runner.calls = nil
+	if err := mgr.SendKeys(ctx, proj, be, tmux.SendKeysOptions{Text: "yes", Enter: true}); err != nil {
+		t.Fatalf("SendKeys text+enter failed: %v", err)
+	}
+	var sendCalls []string
+	for _, c := range runner.calls {
+		if len(c.args) > 0 && c.args[0] == "send-keys" {
+			sendCalls = append(sendCalls, strings.Join(c.args, " "))
+		}
+	}
+	if len(sendCalls) != 2 ||
+		sendCalls[0] != "send-keys -t dub-alpha:backend -l -- yes" ||
+		sendCalls[1] != "send-keys -t dub-alpha:backend Enter" {
+		t.Fatalf("unexpected literal send-keys calls: %v", sendCalls)
+	}
+}

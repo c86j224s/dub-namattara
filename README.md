@@ -27,10 +27,11 @@ make build                       # 실행 없이 웹 + 서버 바이너리만 �
 ### 전용 런타임 배포 + macOS launchd 상시 실행 (프로덕션 — 기본 8787)
 개발 리포의 빌드/수정 작업과 분리해 `~/.local/share/dub-namattara`에 바이너리·웹 번들·DB를 두고 백그라운드 LaunchAgent로 운영합니다.
 ```bash
-make deploy-tailnet   # 빌드 후 ~/.local/share/dub-namattara 배포 + 127.0.0.1:8787 & Tailnet IP:8787 launchd 기동
-make deploy-status    # launchd 상태 및 각 주소 /api/v1/health 확인
-make deploy-logs      # 최근 stdout / stderr 로그 확인
-make deploy-stop      # LaunchAgent 중지 (DB는 유지)
+make deploy-tailnet       # 빌드 후 ~/.local/share/dub-namattara 배포 + 127.0.0.1:8787 & Tailnet IP:8787 launchd 기동
+make deploy-tailnet-https # 위와 동일 + tailscale serve HTTPS 프록시 활성화 (모바일 PWA/클립보드용)
+make deploy-status        # launchd 상태, 각 주소 /api/v1/health 및 HTTPS URL 확인
+make deploy-logs          # 최근 stdout / stderr 로그 확인
+make deploy-stop          # LaunchAgent 중지 (HTTPS serve 해제, DB 유지)
 ```
 - 다른 DB 파일을 재사용하려면 `DEPLOY_DB=/경로/dub-namattara.db make deploy-tailnet`처럼 지정합니다.
 - Tailnet IP 단독으로 띄우려면 `make deploy-tailnet TAILNET_ONLY=1`을 사용합니다.

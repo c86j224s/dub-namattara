@@ -414,3 +414,98 @@ func TestProjectConnectionSummaryAndDetachAll(t *testing.T) {
 		t.Fatalf("expected beta unaffected, got %+v", after["beta"])
 	}
 }
+
+func TestTeamPresetsAndTmuxSendKeysAPI(t *testing.T) {
+	db, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	hub := events.NewHub()
+	svc := service.New(db, hub)
+	router := api.NewRouter(svc, hub)
+
+	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		req := httptest.NewRequest(method, path, &buf)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Create source project & role
+	if rec := doReq(http.MethodPost, "/api/v1/projects", map[string]any{"slug": "src-api", "name": "Src API"}); rec.Code != http.StatusCreated {
+		t.Fatalf("create src project: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/projects/src-api/roles", map[string]any{
+		"slug":     "backend",
+		"name":     "API Dev",
+		"launcher": map[string]any{"agent": "codex", "effort": "high", "last_session_id": "strip-me"},
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("create role: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// List built-in presets
+	recList := doReq(http.MethodGet, "/api/v1/team-presets", nil)
+	if recList.Code != http.StatusOK {
+		t.Fatalf("list presets expected 200, got %d (%s)", recList.Code, recList.Body.String())
+	}
+	var listOut struct {
+		Presets []domain.TeamPreset `json:"presets"`
+	}
+	if err := json.Unmarshal(recList.Body.Bytes(), &listOut); err != nil {
+		t.Fatalf("unmarshal presets: %v", err)
+	}
+	if len(listOut.Presets) < 3 {
+		t.Fatalf("expected >=3 built-in presets, got %d", len(listOut.Presets))
+	}
+
+	// Save custom preset from project
+	recSave := doReq(http.MethodPost, "/api/v1/team-presets", map[string]any{
+		"name":            "Custom Squad",
+		"description":     "Saved from src-api",
+		"from_project_id": "src-api",
+	})
+	if recSave.Code != http.StatusCreated {
+		t.Fatalf("save preset expected 201, got %d (%s)", recSave.Code, recSave.Body.String())
+	}
+	var saveOut struct {
+		Preset domain.TeamPreset `json:"preset"`
+	}
+	if err := json.Unmarshal(recSave.Body.Bytes(), &saveOut); err != nil {
+		t.Fatalf("unmarshal saved preset: %v", err)
+	}
+
+	// Apply custom preset to new project
+	if rec := doReq(http.MethodPost, "/api/v1/projects", map[string]any{"slug": "dst-api", "name": "Dst API"}); rec.Code != http.StatusCreated {
+		t.Fatalf("create dst project: %d %s", rec.Code, rec.Body.String())
+	}
+	recApply := doReq(http.MethodPost, "/api/v1/projects/dst-api/team-presets/"+saveOut.Preset.ID+"/apply", map[string]any{
+		"overwrite": false,
+	})
+	if recApply.Code != http.StatusOK {
+		t.Fatalf("apply preset expected 200, got %d (%s)", recApply.Code, recApply.Body.String())
+	}
+	var applyOut domain.ApplyTeamPresetResult
+	if err := json.Unmarshal(recApply.Body.Bytes(), &applyOut); err != nil {
+		t.Fatalf("unmarshal apply result: %v", err)
+	}
+	if len(applyOut.Created) != 1 || applyOut.Created[0] != "backend" {
+		t.Fatalf("unexpected apply result: %+v", applyOut)
+	}
+
+	// Delete custom preset
+	if recDel := doReq(http.MethodDelete, "/api/v1/team-presets/"+saveOut.Preset.ID, nil); recDel.Code != http.StatusOK {
+		t.Fatalf("delete preset expected 200, got %d (%s)", recDel.Code, recDel.Body.String())
+	}
+
+	// tmux/send-keys rejects missing role parameter cleanly
+	if recBad := doReq(http.MethodPost, "/api/v1/projects/dst-api/tmux/send-keys", map[string]any{"key": "Enter"}); recBad.Code != http.StatusBadRequest {
+		t.Fatalf("send-keys missing role expected 400, got %d (%s)", recBad.Code, recBad.Body.String())
+	}
+}

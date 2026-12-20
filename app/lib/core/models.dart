@@ -722,3 +722,80 @@ class TmuxStopResponse {
         status: TmuxProjectStatus.fromJson(j['status'] as Map<String, dynamic>? ?? const {}),
       );
 }
+
+class TeamPresetRole {
+  final String slug;
+  final String name;
+  final String description;
+  final RoleScope scope;
+  final RoleLauncher launcher;
+
+  const TeamPresetRole({
+    required this.slug,
+    required this.name,
+    this.description = '',
+    required this.scope,
+    this.launcher = const RoleLauncher(),
+  });
+
+  factory TeamPresetRole.fromJson(Map<String, dynamic> j) => TeamPresetRole(
+        slug: j['slug'] as String? ?? '',
+        name: j['name'] as String? ?? '',
+        description: j['description'] as String? ?? '',
+        scope: RoleScope.fromJson(j['scope'] as Map<String, dynamic>?),
+        launcher: RoleLauncher.fromJson(j['launcher'] as Map<String, dynamic>?),
+      );
+}
+
+class TeamPreset {
+  final String id;
+  final String name;
+  final String description;
+  final List<TeamPresetRole> roles;
+  final bool builtin;
+  final DateTime createdAt;
+  final DateTime updatedAt;
+
+  const TeamPreset({
+    required this.id,
+    required this.name,
+    this.description = '',
+    this.roles = const [],
+    this.builtin = false,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  factory TeamPreset.fromJson(Map<String, dynamic> j) => TeamPreset(
+        id: j['id'] as String? ?? '',
+        name: j['name'] as String? ?? '',
+        description: j['description'] as String? ?? '',
+        roles: (j['roles'] as List<dynamic>? ?? [])
+            .map((e) => TeamPresetRole.fromJson(e as Map<String, dynamic>))
+            .toList(),
+        builtin: j['builtin'] as bool? ?? false,
+        createdAt: DateTime.tryParse(j['created_at'] as String? ?? '') ?? DateTime.now(),
+        updatedAt: DateTime.tryParse(j['updated_at'] as String? ?? '') ?? DateTime.now(),
+      );
+}
+
+class ApplyTeamPresetResult {
+  final String presetName;
+  final List<String> created;
+  final List<String> updated;
+  final List<String> skipped;
+
+  const ApplyTeamPresetResult({
+    required this.presetName,
+    this.created = const [],
+    this.updated = const [],
+    this.skipped = const [],
+  });
+
+  factory ApplyTeamPresetResult.fromJson(Map<String, dynamic> j) => ApplyTeamPresetResult(
+        presetName: j['preset_name'] as String? ?? '',
+        created: (j['created'] as List<dynamic>? ?? []).map((e) => e.toString()).toList(),
+        updated: (j['updated'] as List<dynamic>? ?? []).map((e) => e.toString()).toList(),
+        skipped: (j['skipped'] as List<dynamic>? ?? []).map((e) => e.toString()).toList(),
+      );
+}

@@ -68,6 +68,11 @@ func NewRouter(svc *service.Service, hub *events.Hub, opts ...Option) http.Handl
 	mux.HandleFunc("PATCH /api/v1/projects/{projectId}", h.updateProject)
 	mux.HandleFunc("GET /api/v1/projects/{projectId}/overview", h.projectOverview)
 
+	mux.HandleFunc("GET /api/v1/team-presets", h.listTeamPresets)
+	mux.HandleFunc("POST /api/v1/team-presets", h.saveTeamPreset)
+	mux.HandleFunc("DELETE /api/v1/team-presets/{presetId}", h.deleteTeamPreset)
+	mux.HandleFunc("POST /api/v1/projects/{projectId}/team-presets/{presetId}/apply", h.applyTeamPreset)
+
 	mux.HandleFunc("GET /api/v1/projects/{projectId}/roles", h.listRoles)
 	mux.HandleFunc("POST /api/v1/projects/{projectId}/roles", h.upsertRole)
 	mux.HandleFunc("PUT /api/v1/projects/{projectId}/roles/{roleId}", h.upsertRole)
@@ -80,6 +85,7 @@ func NewRouter(svc *service.Service, hub *events.Hub, opts ...Option) http.Handl
 	mux.HandleFunc("POST /api/v1/projects/{projectId}/tmux/start", h.tmuxStart)
 	mux.HandleFunc("POST /api/v1/projects/{projectId}/tmux/stop", h.tmuxStop)
 	mux.HandleFunc("GET /api/v1/projects/{projectId}/tmux/logs", h.tmuxLogs)
+	mux.HandleFunc("POST /api/v1/projects/{projectId}/tmux/send-keys", h.tmuxSendKeys)
 
 	mux.HandleFunc("GET /api/v1/projects/{projectId}/dag", h.getDAG)
 	mux.HandleFunc("POST /api/v1/projects/{projectId}/dag/nodes", h.upsertDAGNode)
@@ -1291,4 +1297,115 @@ func (h *Handler) tmuxLogs(w http.ResponseWriter, r *http.Request) {
 		"session_name": tmux.SessionName(proj.Slug),
 		"logs":         logs,
 	})
+}
+
+func (h *Handler) tmuxSendKeys(w http.ResponseWriter, r *http.Request) {
+	proj, err := h.svc.ResolveProject(r.Context(), r.PathValue("projectId"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var body struct {
+		Role  string `json:"role"`
+		Text  string `json:"text"`
+		Key   string `json:"key"`
+		Enter bool   `json:"enter"`
+		Lines int    `json:"lines"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, fmt.Errorf("%w: %v", domain.ErrInvalidInput, err))
+		return
+	}
+	roleKey := strings.TrimSpace(body.Role)
+	if roleKey == "" {
+		writeError(w, fmt.Errorf("%w: role is required", domain.ErrInvalidInput))
+		return
+	}
+	role, err := h.svc.GetRole(r.Context(), proj.ID, roleKey)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := h.tmux.SendKeys(r.Context(), proj, role, tmux.SendKeysOptions{
+		Text:  body.Text,
+		Key:   body.Key,
+		Enter: body.Enter,
+	}); err != nil {
+		writeError(w, err)
+		return
+	}
+	select {
+	case <-time.After(150 * time.Millisecond):
+	case <-r.Context().Done():
+	}
+	logs, _ := h.tmux.CapturePane(r.Context(), proj, role, body.Lines)
+	label := body.Key
+	if label == "" {
+		if body.Text != "" {
+			label = "text"
+		} else {
+			label = "Enter"
+		}
+	}
+	h.publishTmuxUpdated(proj.ID, fmt.Sprintf("tmux send-keys @%s (%s)", role.Slug, label))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"role":         role.Slug,
+		"session_name": tmux.SessionName(proj.Slug),
+		"logs":         logs,
+	})
+}
+
+func (h *Handler) listTeamPresets(w http.ResponseWriter, r *http.Request) {
+	presets, err := h.svc.ListTeamPresets(r.Context())
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"presets": presets})
+}
+
+func (h *Handler) saveTeamPreset(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name          string                  `json:"name"`
+		Description   string                  `json:"description"`
+		FromProjectID string                  `json:"from_project_id"`
+		Roles         []domain.TeamPresetRole `json:"roles"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, fmt.Errorf("%w: %v", domain.ErrInvalidInput, err))
+		return
+	}
+	preset, err := h.svc.SaveTeamPreset(r.Context(), service.SaveTeamPresetInput{
+		Name:          body.Name,
+		Description:   body.Description,
+		FromProjectID: body.FromProjectID,
+		Roles:         body.Roles,
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"preset": preset})
+}
+
+func (h *Handler) deleteTeamPreset(w http.ResponseWriter, r *http.Request) {
+	if err := h.svc.DeleteTeamPreset(r.Context(), r.PathValue("presetId")); err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (h *Handler) applyTeamPreset(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Overwrite bool `json:"overwrite"`
+	}
+	_ = decodeJSON(r, &body)
+	res, err := h.svc.ApplyTeamPreset(r.Context(), r.PathValue("projectId"), r.PathValue("presetId"), body.Overwrite)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }

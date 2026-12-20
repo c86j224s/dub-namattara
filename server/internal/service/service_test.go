@@ -953,3 +953,112 @@ func TestDAGHandoffNonBlockingAndDetachRoleSessions(t *testing.T) {
 		t.Fatalf("expected 0 active @backend and 1 active @qa sessions, got be=%d qa=%d", len(beActive), len(qaActive))
 	}
 }
+
+func TestTeamPresetsLifecycleAndApply(t *testing.T) {
+	svc, _ := newTestService(t)
+	ctx := context.Background()
+
+	// Built-in presets available immediately
+	initial, err := svc.ListTeamPresets(ctx)
+	if err != nil {
+		t.Fatalf("ListTeamPresets: %v", err)
+	}
+	if len(initial) < 3 || !initial[0].Builtin {
+		t.Fatalf("expected built-in presets, got %+v", initial)
+	}
+	if err := svc.DeleteTeamPreset(ctx, "builtin-fullstack"); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput deleting built-in preset, got %v", err)
+	}
+
+	// Source project with configured roles + saved LastSessionID
+	src, _, err := svc.CreateProject(ctx, service.CreateProjectInput{Slug: "src", Name: "Source"})
+	if err != nil {
+		t.Fatalf("create src project: %v", err)
+	}
+	beLauncher := domain.RoleLauncher{Agent: "codex", Model: "gpt-6.3-astra", Effort: "high", LastSessionID: "secret-src-sess"}
+	if _, err := svc.UpsertRole(ctx, service.UpsertRoleInput{
+		ProjectID:   src.ID,
+		Slug:        "backend",
+		Name:        "Core Backend",
+		Description: "Go API server",
+		Scope:       domain.RoleScope{Paths: []string{"server/"}},
+		Launcher:    &beLauncher,
+	}); err != nil {
+		t.Fatalf("upsert backend: %v", err)
+	}
+	qaLauncher := domain.RoleLauncher{Agent: "claude", Effort: "medium"}
+	if _, err := svc.UpsertRole(ctx, service.UpsertRoleInput{
+		ProjectID:   src.ID,
+		Slug:        "qa",
+		Name:        "QA Lead",
+		Description: "Verification",
+		Launcher:    &qaLauncher,
+	}); err != nil {
+		t.Fatalf("upsert qa: %v", err)
+	}
+
+	saved, err := svc.SaveTeamPreset(ctx, service.SaveTeamPresetInput{
+		Name:          "My API Team",
+		Description:   "Reusable backend + QA setup",
+		FromProjectID: src.ID,
+	})
+	if err != nil {
+		t.Fatalf("SaveTeamPreset: %v", err)
+	}
+	if saved.Builtin || len(saved.Roles) != 3 {
+		t.Fatalf("unexpected saved preset (expected backend, chief, qa): %+v", saved)
+	}
+	for _, r := range saved.Roles {
+		if r.Launcher.LastSessionID != "" {
+			t.Fatalf("expected LastSessionID stripped from preset role %s, got %q", r.Slug, r.Launcher.LastSessionID)
+		}
+	}
+
+	// Apply to target project where @backend already exists with its own LastSessionID (plus seeded @chief)
+	dst, _, err := svc.CreateProject(ctx, service.CreateProjectInput{Slug: "dst", Name: "Target"})
+	if err != nil {
+		t.Fatalf("create dst project: %v", err)
+	}
+	dstBeLauncher := domain.RoleLauncher{Agent: "claude", LastSessionID: "dst-keep-me"}
+	if _, err := svc.UpsertRole(ctx, service.UpsertRoleInput{
+		ProjectID: dst.ID,
+		Slug:      "backend",
+		Name:      "Old Backend",
+		Launcher:  &dstBeLauncher,
+	}); err != nil {
+		t.Fatalf("upsert dst backend: %v", err)
+	}
+
+	resNoOverwrite, err := svc.ApplyTeamPreset(ctx, dst.ID, saved.ID, false)
+	if err != nil {
+		t.Fatalf("ApplyTeamPreset overwrite=false: %v", err)
+	}
+	if len(resNoOverwrite.Created) != 1 || resNoOverwrite.Created[0] != "qa" ||
+		len(resNoOverwrite.Skipped) != 2 ||
+		len(resNoOverwrite.Updated) != 0 {
+		t.Fatalf("unexpected apply(false) result: %+v", resNoOverwrite)
+	}
+
+	resOverwrite, err := svc.ApplyTeamPreset(ctx, dst.ID, saved.ID, true)
+	if err != nil {
+		t.Fatalf("ApplyTeamPreset overwrite=true: %v", err)
+	}
+	if len(resOverwrite.Updated) != 3 || len(resOverwrite.Created) != 0 {
+		t.Fatalf("unexpected apply(true) result: %+v", resOverwrite)
+	}
+	updatedBe, err := svc.GetRole(ctx, dst.ID, "backend")
+	if err != nil {
+		t.Fatalf("GetRole dst backend: %v", err)
+	}
+	if updatedBe.Name != "Core Backend" || updatedBe.Launcher.Agent != "codex" || updatedBe.Launcher.LastSessionID != "dst-keep-me" {
+		t.Fatalf("expected updated metadata with preserved LastSessionID, got %+v", updatedBe)
+	}
+
+	// Delete custom preset
+	if err := svc.DeleteTeamPreset(ctx, saved.ID); err != nil {
+		t.Fatalf("DeleteTeamPreset: %v", err)
+	}
+	if err := svc.DeleteTeamPreset(ctx, saved.ID); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound deleting missing preset, got %v", err)
+	}
+}

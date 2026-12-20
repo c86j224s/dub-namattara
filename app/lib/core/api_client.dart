@@ -197,6 +197,61 @@ class ApiClient {
     return res['logs'] as String? ?? '';
   }
 
+  Future<String> sendTmuxKeys(
+    String projectId,
+    String roleSlug, {
+    String text = '',
+    String key = '',
+    bool enter = false,
+    int lines = 150,
+  }) async {
+    final res = await _request('POST', '/api/v1/projects/$projectId/tmux/send-keys', body: {
+      'role': roleSlug,
+      if (text.isNotEmpty) 'text': text,
+      if (key.isNotEmpty) 'key': key,
+      if (enter) 'enter': true,
+      'lines': lines,
+    });
+    return res['logs'] as String? ?? '';
+  }
+
+  Future<List<TeamPreset>> listTeamPresets() async {
+    final res = await _request('GET', '/api/v1/team-presets');
+    return (res['presets'] as List<dynamic>? ?? [])
+        .map((e) => TeamPreset.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<TeamPreset> saveTeamPresetFromProject(
+    String projectId, {
+    required String name,
+    String description = '',
+  }) async {
+    final res = await _request('POST', '/api/v1/team-presets', body: {
+      'name': name,
+      'description': description,
+      'from_project_id': projectId,
+    });
+    return TeamPreset.fromJson(res['preset'] as Map<String, dynamic>);
+  }
+
+  Future<void> deleteTeamPreset(String presetId) async {
+    await _request('DELETE', '/api/v1/team-presets/$presetId');
+  }
+
+  Future<ApplyTeamPresetResult> applyTeamPreset(
+    String projectId,
+    String presetId, {
+    bool overwrite = false,
+  }) async {
+    final res = await _request(
+      'POST',
+      '/api/v1/projects/$projectId/team-presets/$presetId/apply',
+      body: {'overwrite': overwrite},
+    );
+    return ApplyTeamPresetResult.fromJson(res);
+  }
+
   Future<DAGData> getDAG(String projectId) async {
     final res = await _request('GET', '/api/v1/projects/$projectId/dag');
     final nodes = (res['nodes'] as List<dynamic>? ?? [])
